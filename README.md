@@ -9,6 +9,11 @@ or stores it.
 
 Live demo: https://gift-desk-catce.sprites.app
 
+The live demo runs with `GIFTDESK_DEMO_GUARD=0` for the judging
+window, so a visitor approval there can create a real GitHub issue
+(still rate-limited and capped at 20 issues per UTC day). The code
+default is guard on; see "Demo guard" below.
+
 Built for Fly.io Hack-mas 2026. The brief asked for a personal agent on
 a Sprite with at least one Sprites connector. GiftDesk uses the GitHub
 connector. AI helped build it. The demo video uses an assistant voice,
@@ -137,7 +142,7 @@ approval.
 python3 server.py            # page and API on http://0.0.0.0:8080
 ./run.sh                     # supervised: restart on crash, backoff 2s-60s
 python3 agent.py             # short demo in the terminal
-python3 -m unittest -v       # 38 tests
+python3 -m unittest -v       # 40 tests
 ```
 
 On the Sprite, run `./run.sh` instead of bare `python3 server.py` so a
@@ -153,6 +158,7 @@ the `gift-desk` Sprite. Then set these variables on the Sprite:
 ```bash
 export SPRITES_CONNECTOR_GATEWAY_URL="<gateway URL from Sprites>"
 export SPRITES_CONNECTOR_NAME="github"
+export SPRITES_CONNECTOR_TIMEOUT="10"
 export GIFTDESK_DATA="/data"
 export PORT="8080"
 # Optional. These are the defaults. Set one to 0 to turn it off.
@@ -161,6 +167,9 @@ export GIFTDESK_APPROVE_LIMIT="10"
 export GIFTDESK_RATE_WINDOW_SECONDS="600"
 export GIFTDESK_DAILY_ISSUE_CAP="20"
 export GIFTDESK_SEED_LIMIT="5"
+export GIFTDESK_RUN_LIMIT="10"
+# Supervisor only: GIFTDESK_HEALTH_URL, GIFTDESK_LOG,
+# GIFTDESK_RESTART_DELAY, GIFTDESK_MAX_RESTARTS, GIFTDESK_CMD.
 # Demo guard is on by default. Set an owner token so only requests
 # with it in the X-GiftDesk-Owner header create real GitHub issues,
 # or GIFTDESK_DEMO_GUARD=0 to opt out explicitly for judging.
@@ -177,16 +186,17 @@ See `.env.example`. Do not put an API key or token in these variables.
 | `GET /` | The GiftDesk page |
 | `GET /api/state` | Gifts, drafts, reminders, ranked next actions (`plan`), text `digest`, giver history, ledger, stats |
 | `POST /api/gifts` | Save a gift: `person`, `gift`, optional `receipt`, `occasion` |
-| `POST /api/command` | One box, six intents: record ("Maya gave me a book, receipt R-1041"), draft ("thank Maya"), report ("who do I still need to thank?"), run the agent loop ("run") |
+| `POST /api/command` | One box, six intents: record ("Maya gave me a book, receipt R-1041"), draft ("thank Maya"), report ("who do I still need to thank?"), run the agent loop ("run"), recall ("recall something to read"), morning digest ("morning digest") |
 | `POST /api/approvals` | Create a thank-you draft, with an optional `tone` |
 | `POST /api/approvals/edit` | Change the text of a draft that is still waiting |
 | `POST /api/approvals/tone` | Rewrite a waiting draft: warm, brief, formal, or playful |
-| `POST /api/seed` | Load the sample gifts. Safe to call twice. Sends nothing. |
+| `POST /api/seed` | Load the sample gifts. Safe to call twice, restores one waiting draft if the queue is empty. Sends nothing. |
 | `POST /api/decide` | Approve a draft (returns a `/thanks/<token>` share link) or reject it |
 | `POST /api/run` | Agent loop: observe, plan, prepare up to 5 drafts, verify; approves and logs nothing |
 | `POST /api/recall` | Local semantic recall: `query`, optional `limit`; ranked results with match reasons; read-only, no network |
 | `POST /api/morning-digest` | Proactive digest; optional `tz_offset_minutes` for local greeting/date |
 | `GET /thanks/<token>` | Shareable approved thank-you card with ledger proof (noindex) |
+| `GET /favicon.svg`, `GET /og.svg` | Signed-gift mark and share card |
 | `GET /healthz` | Health check and connector mode |
 
 Adding gifts and approving drafts are rate-limited per client. Going
