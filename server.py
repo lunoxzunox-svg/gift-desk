@@ -42,12 +42,12 @@ _MARK = ("<rect x='14' y='30' width='36' height='8' rx='2' fill='#fff'/>"
          "<rect x='17' y='40' width='30' height='14' rx='2' fill='#fff'/>"
          "<path d='M20 22 L29 29 L46 10' fill='none' stroke='#fff' "
          "stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/>")
-FAVICON_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+FAVICON_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"  # NOSONAR S5332: XML namespace identifier, never fetched
  "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>"
  "<stop offset='0' stop-color='#6d5cff'/><stop offset='.55' stop-color='#d84fd8'/>"
  "<stop offset='1' stop-color='#ff7a59'/></linearGradient></defs>"
  "<rect width='64' height='64' rx='16' fill='url(#g)'/>" + _MARK + "</svg>")
-OG_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 630'>"
+OG_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 630'>"  # NOSONAR S5332: XML namespace identifier, never fetched
  "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>"
  "<stop offset='0' stop-color='#6d5cff'/><stop offset='.55' stop-color='#d84fd8'/>"
  "<stop offset='1' stop-color='#ff7a59'/></linearGradient></defs>"
@@ -507,89 +507,138 @@ h1 .grad{background-size:180% 100%;animation:shine 7s ease-in-out infinite alter
 </main>
 
 <script>
-const $=id=>document.getElementById(id),
-esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+/* S5131: build DOM with textContent only; user data never reaches
+   innerHTML or inline handlers. Links are allow-listed to https. */
+const h=(tag,cls,text)=>{const el=document.createElement(tag);
+ if(cls)el.className=cls;if(text!=null)el.textContent=text;return el};
+const mkBtn=(cls,text,fn)=>{const b=h('button',cls,text);b.type='button';
+ b.addEventListener('click',fn);return b};
+const safeUrl=u=>typeof u==='string'&&u.startsWith('https://github.com/')?u:null;
 let STATE=null,RECALL=null;
 async function copyText(t,msg){try{await navigator.clipboard.writeText(t)}
  catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);
   ta.select();document.execCommand('copy');ta.remove()}
  $('toast').textContent=msg||'Copied.'}
 window.copyDraft=id=>copyText($('draft-'+id).value,'Note copied. Paste it wherever you talk to them.');
-window.copyNote=t=>copyText(decodeURIComponent(t),'Note copied.');
 window.copyShare=path=>copyText(location.origin+path,'Share link copied. Send it to the giver.');
 $('today').textContent=new Date().toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
  const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);return d}
 function renderGifts(){
- const q=($('search').value||'').toLowerCase(),s=STATE;
+ const q=($('search').value||'').toLowerCase(),s=STATE,box=$('gifts');
  const pending=new Set(s.approvals.filter(a=>a.status==='pending').map(a=>a.gift_id));
  const list=RECALL?RECALL.map(r=>({...s.gifts.find(g=>g.id===r.id),recall_why:r.why,recall_score:r.score})).filter(g=>g.id)
   :s.gifts.filter(g=>!q||(g.person+' '+g.gift).toLowerCase().includes(q));
- $('gifts').innerHTML=list.length?list.map((g,i)=>`<article class="gift" style="--d:${Math.min(i,8)*0.03}s">
-  <span class="avatar" aria-hidden="true">${esc((g.person||'?').trim().charAt(0).toUpperCase())}</span>
-  <div class="who"><b>${esc(g.person)}</b> <span class="what">: ${esc(g.gift)}</span>
-  ${g.thanked?'<span class="tag done">Thanked</span>':'<span class="tag wait">Not thanked yet</span>'}
-  <div class="meta">${esc(g.occasion)}${g.receipt?' · receipt '+esc(g.receipt):' · no receipt saved'}</div>
-  ${g.memory_summary?`<div class="memory">${esc(g.memory_summary)}</div>`:''}
-  ${g.recall_why?`<div class="recall-why">Recall match: ${esc(g.recall_why)}</div>`:''}</div>
-  <span class="act">${g.thanked?(()=>{const ap=s.approvals.find(a=>a.gift_id===g.id&&a.status==='approved');
-   return ap?`<button class="btn ghost small" onclick="copyNote('${encodeURIComponent(ap.draft)}')">Copy note</button>`:''})():pending.has(g.id)
-   ?'<button class="btn ghost small" disabled>Draft ready</button>'
-   :`<button class="btn small" onclick="queue('${g.id}')">Write draft</button>`}</span></article>`).join('')
- :`<div class="empty"><b>${q?'No gifts match that search.':'No gifts recorded yet.'}</b>
-   <span>${q?'Try a different name or gift.':'Add the first gift with the box above.'}</span>
-   ${q?'':'<div style="margin-top:16px"><button class="btn ghost" onclick="seed()">Load sample gifts</button></div>'}</div>`;
+ box.replaceChildren();
+ if(!list.length){const e=h('div','empty');
+  e.append(h('b',null,q?'No gifts match that search.':'No gifts recorded yet.'),
+   h('span',null,q?'Try a different name or gift.':'Add the first gift with the box above.'));
+  if(!q){const w=h('div');w.style.marginTop='16px';
+   w.append(mkBtn('btn ghost','Load sample gifts',()=>seed()));e.append(w)}
+  box.append(e);return}
+ list.forEach((g,i)=>{const card=h('article','gift');
+  card.style.setProperty('--d',(Math.min(i,8)*0.03)+'s');
+  const av=h('span','avatar',(g.person||'?').trim().charAt(0).toUpperCase());
+  av.setAttribute('aria-hidden','true');
+  const who=h('div','who'),head=h('div');
+  head.append(h('b',null,g.person),h('span','what',': '+g.gift),
+   h('span','tag '+(g.thanked?'done':'wait'),g.thanked?'Thanked':'Not thanked yet'));
+  who.append(head,h('div','meta',g.occasion+(g.receipt?' \u00b7 receipt '+g.receipt:' \u00b7 no receipt saved')));
+  if(g.memory_summary)who.append(h('div','memory',g.memory_summary));
+  if(g.recall_why)who.append(h('div','recall-why','Recall match: '+g.recall_why));
+  const act=h('span','act');
+  if(g.thanked){const ap=s.approvals.find(a=>a.gift_id===g.id&&a.status==='approved');
+   if(ap)act.append(mkBtn('btn ghost small','Copy note',()=>copyText(ap.draft,'Note copied.')))}
+  else if(pending.has(g.id)){const b=mkBtn('btn ghost small','Draft ready',()=>{});b.disabled=true;act.append(b)}
+  else act.append(mkBtn('btn small','Write draft',()=>queue(g.id)));
+  card.append(av,who,act);box.append(card)});
 }
 async function load(){const s=STATE=await api('/api/state'),c=s.stats.connector,im=s.stats.impact||{};
  $('mode').textContent=c.connector+' connector · '+c.mode+' · credential on Sprite: no';
  $('dot').className='dot'+(c.mode==='live-gateway'?' live':'');
- $('stats').innerHTML=[['Gifts recorded',s.stats.gifts],['Thanked',s.stats.thanked],
+ const statsBox=$('stats');statsBox.replaceChildren();
+ [['Gifts recorded',s.stats.gifts],['Thanked',s.stats.thanked],
   ['Not thanked yet',s.stats.awaiting_thanks],['Drafts to review',s.stats.pending_approvals]]
-  .map(([k,v],i)=>`<div class="bin" style="--d:${i*0.04}s"><span>${k}</span><b>${v}</b></div>`).join('');
+  .forEach(([k,v],i)=>{const d=h('div','bin');
+   d.style.setProperty('--d',(i*0.04)+'s');
+   d.append(h('span',null,k),h('b',null,String(v)));statsBox.append(d)});
  document.querySelectorAll('.bin b').forEach(el=>countUp(el,+el.textContent));
  $('bar').style.width=(im.thank_you_rate||0)+'%';
- const rc=im.receipts_kept||0;
- $('impact').innerHTML=`<b>${im.thank_you_rate||0}% thanked</b> · ${im.issues_logged||0} GitHub issues logged · ${rc?`<b>${rc} receipt${rc>1?'s':''} saved</b>`:'no receipts saved yet'} · ${im.decisions_made||0} decisions · <b>0 logged without approval</b>`;
- const nudges=s.nudges||[],top=nudges[0],nb=$('nudge');
+ const rc=im.receipts_kept||0,imp=$('impact');imp.replaceChildren();
+ imp.append(h('b',null,(im.thank_you_rate||0)+'% thanked'),
+  document.createTextNode(' \u00b7 '+(im.issues_logged||0)+' GitHub issues logged \u00b7 '));
+ if(rc)imp.append(h('b',null,rc+' receipt'+(rc>1?'s':'')+' saved'));
+ else imp.append(document.createTextNode('no receipts saved yet'));
+ imp.append(document.createTextNode(' \u00b7 '+(im.decisions_made||0)+' decisions \u00b7 '),
+  h('b',null,'0 logged without approval'));
+ const nudges=s.nudges||[],top=nudges[0],nb=$('nudge');nb.replaceChildren();
  if(top){nb.className='nudge on';
-  nb.innerHTML=`<span class="label">Reminder${top.urgency==='overdue'?' · overdue':''}</span>
-   <p>You still need to thank <b>${esc(top.person)}</b> for the ${esc(top.gift)}. ${top.days_waiting===0?'Added today.':'Waiting '+top.days_waiting+' day'+(top.days_waiting>1?'s':'')+'.'} ${top.action==='sign'?'A draft is ready for you to review.':'No draft yet.'}</p>
-   ${nudges.length>1?`<span class="more">+${nudges.length-1} more waiting</span>`:''}
-   <button class="btn small" onclick="${top.action==='sign'?"document.getElementById('queue').scrollIntoView({behavior:'smooth'})":`queue('${top.gift_id}')`}">${top.action==='sign'?'Review draft':'Write draft'}</button>`}
- else{nb.className='nudge';nb.innerHTML=''}
- const plan=s.plan||[],pb=$('plan');
+  const para=h('p');para.append(document.createTextNode('You still need to thank '),
+   h('b',null,top.person),document.createTextNode(' for the '+top.gift+'. '
+   +(top.days_waiting===0?'Added today.':'Waiting '+top.days_waiting+' day'+(top.days_waiting>1?'s':'')+'.')
+   +' '+(top.action==='sign'?'A draft is ready for you to review.':'No draft yet.')));
+  nb.append(h('span','label','Reminder'+(top.urgency==='overdue'?' \u00b7 overdue':'')),para);
+  if(nudges.length>1)nb.append(h('span','more','+'+(nudges.length-1)+' more waiting'));
+  nb.append(mkBtn('btn small',top.action==='sign'?'Review draft':'Write draft',
+   ()=>top.action==='sign'?document.getElementById('queue').scrollIntoView({behavior:'smooth'}):queue(top.gift_id)))}
+ else nb.className='nudge';
+ const plan=s.plan||[],pb=$('plan');pb.replaceChildren();
  if(plan.length){pb.className='plan on';
-  pb.innerHTML='<span class="label">Next actions, ranked by GiftDesk</span><ol>'
-   +plan.slice(0,3).map(x=>`<li><b>${x.kind==='sign'?'Review draft':'Write draft'}: ${esc(x.person)}</b> (${esc(x.gift)}, waiting ${x.days_waiting} day${x.days_waiting===1?'':'s'}${x.urgency==='overdue'?', overdue':''})<button class="btn ghost small" onclick="${x.kind==='sign'?"document.getElementById('queue').scrollIntoView({behavior:'smooth'})":`queue('${x.gift_id}')`}">${x.kind==='sign'?'Review':'Draft'}</button></li>`).join('')
-   +'</ol>'}
- else{pb.className='plan';pb.innerHTML=''}
+  const ol=h('ol');
+  plan.slice(0,3).forEach(x=>{const li=h('li');
+   li.append(h('b',null,(x.kind==='sign'?'Review draft':'Write draft')+': '+x.person),
+    document.createTextNode(' ('+x.gift+', waiting '+x.days_waiting+' day'
+     +(x.days_waiting===1?'':'s')+(x.urgency==='overdue'?', overdue':'')+')'),
+    mkBtn('btn ghost small',x.kind==='sign'?'Review':'Draft',
+     ()=>x.kind==='sign'?document.getElementById('queue').scrollIntoView({behavior:'smooth'}):queue(x.gift_id)));
+   ol.append(li)});
+  pb.append(h('span','label','Next actions, ranked by GiftDesk'),ol)}
+ else pb.className='plan';
  $('gifts-count').textContent=s.stats.gifts+' recorded';
  $('queue-count').textContent=s.stats.pending_approvals+' waiting';
  renderGifts();
- const p=s.approvals.filter(a=>a.status==='pending');
- $('approvals').innerHTML=p.length?p.map((a,i)=>`<article class="approval" id="approval-${a.id}" style="--d:${i*0.05}s">
-  <span class="awaiting">Waiting for approval</span>
-  <p class="to">Dear ${esc(a.person)},</p>
-  <label for="draft-${a.id}"><span>Draft. You can edit it.</span><span id="cc-${a.id}">${a.draft.length}/1000</span></label>
-  <textarea id="draft-${a.id}" maxlength="1000" oninput="document.getElementById('cc-${a.id}').textContent=this.value.length+'/1000'">${esc(a.draft)}</textarea>
-  <div class="tones" role="group" aria-label="Draft tone">${(s.tones||['warm','brief','formal','playful']).map(t=>
-   `<button type="button" class="${(a.tone||'warm')===t?'on':''}" onclick="tone('${a.id}','${t}')">${t}</button>`).join('')}</div>
-  <div class="dest"><b>Goes to:</b> ${esc(a.destination||'GitHub issue in lunoxzunox-svg/gift-desk (thank-you log)')}
-   through the Sprites connector. The GitHub credential is added outside the Sprite.
-   ${s.stats.guardrails&&s.stats.guardrails.demo_guard?'<b>Demo guard is on (default):</b> this approval is recorded here and logs nothing to GitHub. Real logging needs the owner token. Approval still gives you a share link for the giver.':''}</div>
-  <div class="dest"><b>Send it to ${esc(a.person)} yourself:</b>
-   <button class="btn ghost small" onclick="copyDraft('${a.id}')">Copy note</button>
-   <a class="btn ghost small" style="text-decoration:none" target="_blank" rel="noopener"
-     href="https://wa.me/?text=${encodeURIComponent(a.draft)}">WhatsApp</a>
-   <a class="btn ghost small" style="text-decoration:none"
-     href="mailto:?subject=${encodeURIComponent('Thank you')}&body=${encodeURIComponent(a.draft)}">Email</a>
-   GiftDesk never messages the giver for you.</div>
-  <div class="actions">
-   <button class="btn red" onclick="decide('${a.id}',true)">Approve &amp; log</button>
-   <button class="btn ghost" onclick="saveDraft('${a.id}')">Save draft</button>
-   <button class="btn ghost" onclick="decide('${a.id}',false)">Reject</button>
-  </div></article>`).join('')
-  :'<div class="empty"><b>No drafts waiting.</b><span>When you write a draft, it will show up here for approval.</span></div>';
+ const p=s.approvals.filter(a=>a.status==='pending'),abox=$('approvals');
+ abox.replaceChildren();
+ if(!p.length){const e=h('div','empty');
+  e.append(h('b',null,'No drafts waiting.'),
+   h('span',null,'When you write a draft, it will show up here for approval.'));
+  abox.append(e)}
+ p.forEach((a,i)=>{const card=h('article','approval');
+  card.id='approval-'+a.id;card.style.setProperty('--d',(i*0.05)+'s');
+  const label=h('label');label.htmlFor='draft-'+a.id;
+  const cc=h('span',null,a.draft.length+'/1000');cc.id='cc-'+a.id;
+  label.append(h('span',null,'Draft. You can edit it.'),cc);
+  const ta=h('textarea');ta.id='draft-'+a.id;ta.maxLength=1000;ta.value=a.draft;
+  ta.addEventListener('input',()=>cc.textContent=ta.value.length+'/1000');
+  const tones=h('div','tones');tones.setAttribute('role','group');
+  tones.setAttribute('aria-label','Draft tone');
+  (s.tones||['warm','brief','formal','playful']).forEach(t=>{
+   const b=mkBtn((a.tone||'warm')===t?'on':'',t,()=>tone(a.id,t));tones.append(b)});
+  const dest=h('div','dest');
+  dest.append(h('b',null,'Goes to:'),
+   document.createTextNode(' '+(a.destination||'GitHub issue in lunoxzunox-svg/gift-desk (thank-you log)')
+   +' through the Sprites connector. The GitHub credential is added outside the Sprite. '));
+  if(s.stats.guardrails&&s.stats.guardrails.demo_guard)
+   dest.append(h('b',null,'Demo guard is on (default):'),
+    document.createTextNode(' this approval is recorded here and logs nothing to GitHub. Real logging needs the owner token. Approval still gives you a share link for the giver.'));
+  const send=h('div','dest');
+  const wa=h('a','btn ghost small','WhatsApp');
+  wa.href='https://wa.me/?text='+encodeURIComponent(a.draft);
+  wa.target='_blank';wa.rel='noopener';wa.style.textDecoration='none';
+  const mail=h('a','btn ghost small','Email');
+  mail.href='mailto:?subject='+encodeURIComponent('Thank you')+'&body='+encodeURIComponent(a.draft);
+  mail.style.textDecoration='none';
+  send.append(h('b',null,'Send it to '+a.person+' yourself:'),
+   mkBtn('btn ghost small','Copy note',()=>copyDraft(a.id)),wa,mail,
+   document.createTextNode(' GiftDesk never messages the giver for you.'));
+  const actions=h('div','actions');
+  actions.append(mkBtn('btn red','Approve & log',()=>decide(a.id,true)),
+   mkBtn('btn ghost','Save draft',()=>saveDraft(a.id)),
+   mkBtn('btn ghost','Reject',()=>decide(a.id,false)));
+  card.append(h('span','awaiting','Waiting for approval'),
+   h('p','to','Dear '+a.person+','),label,ta,tones,dest,send,actions);
+  abox.append(card)});
  const valid=s.stats.ledger_valid;
  $('ledger-valid').textContent=valid?'Hash check passed':'Hash check failed';
  $('ledger-valid').className='chain'+(valid?'':' broken');
@@ -597,17 +646,30 @@ async function load(){const s=STATE=await api('/api/state'),c=s.stats.connector,
  for(const e of s.ledger){const last=collapsed[collapsed.length-1];
   if(last&&last.event===e.event&&last.target===e.target&&last.result===e.result){last.n=(last.n||1)+1;last.at_readable=e.at_readable;last.hash=e.hash}
   else collapsed.push({...e,n:1})}
- const rows=collapsed.slice(-8).reverse();
- $('ledger-table').innerHTML=rows.length?`<table><thead><tr>
-  <th scope="col">Event</th><th scope="col">Record</th><th scope="col">Result</th><th scope="col">Hash</th></tr></thead>
-  <tbody>${rows.map((e,i)=>`<tr class="row" style="--d:${i*0.03}s">
-   <td><span class="ev">${esc(e.event)}</span><div class="when">${esc(e.at_readable||'')}</div></td>
-   <td><b>${esc(e.target||'')}</b>${e.n>1?` <span class="count">×${e.n}</span>`:''}</td>
-   <td>${esc(e.result||'')} ${e.issue_url?`<a href="${esc(e.issue_url)}" target="_blank" rel="noopener">view issue ↗</a>`:''}</td>
-   <td><code title="SHA-256 chain hash">${esc(e.hash.slice(0,12))}…</code></td></tr>`).join('')}</tbody></table>`
-  :'<div class="empty"><b>No entries yet.</b><span>Entries appear here after you save a gift.</span></div>';
+ const rows=collapsed.slice(-8).reverse(),lbox=$('ledger-table');
+ lbox.replaceChildren();
+ if(!rows.length){const e=h('div','empty');
+  e.append(h('b',null,'No entries yet.'),
+   h('span',null,'Entries appear here after you save a gift.'));lbox.append(e)}
+ else{const table=h('table'),thead=h('thead'),htr=h('tr');
+  ['Event','Record','Result','Hash'].forEach(t=>{const th=h('th',null,t);
+   th.scope='col';htr.append(th)});
+  thead.append(htr);const tbody=h('tbody');
+  rows.forEach((e,i)=>{const tr=h('tr','row');
+   tr.style.setProperty('--d',(i*0.03)+'s');
+   const c1=h('td');c1.append(h('span','ev',e.event),h('div','when',e.at_readable||''));
+   const c2=h('td');c2.append(h('b',null,e.target||''));
+   if(e.n>1)c2.append(document.createTextNode(' '),h('span','count','\u00d7'+e.n));
+   const c3=h('td',null,(e.result||'')+' ');
+   const url=safeUrl(e.issue_url);
+   if(url){const a=h('a',null,'view issue \u2197');a.href=url;
+    a.target='_blank';a.rel='noopener';c3.append(a)}
+   const code=h('code',null,String(e.hash||'').slice(0,12)+'\u2026');
+   code.title='SHA-256 chain hash';const c4=h('td');c4.append(code);
+   tr.append(c1,c2,c3,c4);tbody.append(tr)});
+  table.append(thead,tbody);lbox.append(table)}
 }
-async function act(fn,msg){try{const r=await fn();$('toast').innerHTML=typeof msg==='function'?msg(r):msg;await load()}
+async function act(fn,msg){try{const r=await fn();$('toast').textContent=typeof msg==='function'?msg(r):msg;await load()}
  catch(e){$('toast').textContent=e.message}}
 window.saveDraft=id=>act(()=>api('/api/approvals/edit',{approval_id:id,draft:$('draft-'+id).value}),'Draft saved. Nothing has been logged to GitHub.');
 window.queue=id=>act(()=>api('/api/approvals',{gift_id:id}),'Draft ready. Review it below before anything is logged.');
@@ -624,15 +686,19 @@ window.decide=async(id,ok)=>{const card=$('approval-'+id);
    card.appendChild(st);
    if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
     await new Promise(res=>setTimeout(res,700))}
-  $('toast').innerHTML=!ok?'Rejected. Nothing was logged to GitHub.'
-   :r.delivery&&r.delivery.issue_url
-    ?`Approved and logged: <a href="${esc(r.delivery.issue_url)}" target="_blank" rel="noopener">GitHub issue #${esc(r.delivery.issue_number)}</a>.`
-    :r.delivery&&r.delivery.mode==='demo-guard'
-     ?'Approved under the demo guard. Recorded on the Sprite; nothing was logged to GitHub.'
-     :'Approved in dry-run mode. Nothing was logged.';
+  const toast=$('toast');toast.replaceChildren();
+  if(!ok)toast.textContent='Rejected. Nothing was logged to GitHub.';
+  else if(r.delivery&&safeUrl(r.delivery.issue_url)){
+   const a=h('a',null,'GitHub issue #'+r.delivery.issue_number);
+   a.href=safeUrl(r.delivery.issue_url);a.target='_blank';a.rel='noopener';
+   toast.append(document.createTextNode('Approved and logged: '),a,
+    document.createTextNode('.'))}
+  else toast.textContent=r.delivery&&r.delivery.mode==='demo-guard'
+   ?'Approved under the demo guard. Recorded on the Sprite; nothing was logged to GitHub.'
+   :'Approved in dry-run mode. Nothing was logged.';
   await load();$('queue-h').setAttribute('tabindex','-1');$('queue-h').focus({preventScroll:true})}
  catch(e){$('toast').textContent=e.message;await load()}};
-const PARSE_RE=/^\s*(.+?)\s+gave me\s+(?:a|an|the)?\s*(.+?)\s*\.?\s*$/i;
+const PARSE_RE=/^\s*(\S[^]{0,199}?)\s+gave me\s+(?:a|an|the)?\s*(\S[^]{0,199}?)\s*\.?\s*$/i;
 function parseError(msg){const f=$('command'),i=$('command-text'),p=$('parse');
  f.classList.add('invalid');i.setAttribute('aria-invalid','true');
  p.className='parse error';p.textContent=msg;i.focus();i.select()}
@@ -643,9 +709,15 @@ async function fileCommand(text){const chips=document.querySelectorAll('.chip'),
  try{const r=await api('/api/command',{text});parseClear();
   $('command-text').value='';$('parse').textContent='Try: Maya gave me a book, receipt R-1041 · thank Maya · run · recall something to read · morning digest';
   if(r.intent==='run'){const rb=$('run-report');rb.className='plan on';
-   rb.innerHTML='<span class="label">Agent run report</span><ol>'
-    +r.steps.map(x=>`<li><b>${esc(x.step)}</b>: ${esc(x.detail)}</li>`).join('')
-    +`</ol><p style="margin-top:10px;font-size:13.5px;color:var(--muted)">Proof: ledger ${r.proof.ledger_valid?'valid':'BROKEN'} · head <code>${esc(r.proof.head_hash.slice(0,12))}…</code> · logged to GitHub: 0 · approved by agent: 0</p>`;
+   rb.replaceChildren();const ol=h('ol');
+   r.steps.forEach(x=>{const li=h('li');
+    li.append(h('b',null,x.step),document.createTextNode(': '+x.detail));ol.append(li)});
+   const proof=h('p');proof.style.marginTop='10px';proof.style.fontSize='13.5px';
+   proof.style.color='var(--muted)';
+   proof.append(document.createTextNode('Proof: ledger '+(r.proof.ledger_valid?'valid':'BROKEN')+' \u00b7 head '),
+    h('code',null,String(r.proof.head_hash||'').slice(0,12)+'\u2026'),
+    document.createTextNode(' \u00b7 logged to GitHub: 0 \u00b7 approved by agent: 0'));
+   rb.append(h('span','label','Agent run report'),ol,proof);
    rb.scrollIntoView({behavior:'smooth'})}
   if(r.intent==='recall'){RECALL=r.results;$('search').value=r.query;
    document.getElementById('register').scrollIntoView({behavior:'smooth'})}
@@ -664,12 +736,18 @@ async function fileCommand(text){const chips=document.querySelectorAll('.chip'),
  finally{chips.forEach(c=>c.disabled=false);btn.disabled=false}}
 document.querySelectorAll('.chip').forEach(ch=>ch.onclick=()=>{const i=$('command-text');
  i.value=ch.dataset.say;i.dispatchEvent(new Event('input'));i.focus()});
-const INTENT_RE=/^(?:thank\s+(.+)|who\b.*\bthank\??|status|summary|digest|run|prepare.*|do the next steps?|recall\s+.+|find\s+.+|who gave me\s+.+|morning digest|good morning)$/i;
+const INTENT_RE=/^(?:thank\s+(\S[^]{0,199})|who\b[^?]{0,200}\bthank\??|status|summary|digest|run|prepare[^]{0,200}|do the next steps?|recall\s+\S[^]{0,199}|find\s+\S[^]{0,199}|who gave me\s+\S[^]{0,199}|morning digest|good morning)$/i;
 $('command-text').addEventListener('input',e=>{const v=e.target.value,m=v.match(PARSE_RE),im=v.trim().match(INTENT_RE);
- if(m){parseClear();$('parse').innerHTML=`From <b>${esc(m[1])}</b> · gift: <b>${esc(m[2].replace(/,?\s*receipt\s+\S+$/i,''))}</b>`}
+ const parseBox=$('parse');
+ if(m){parseClear();parseBox.replaceChildren(
+   document.createTextNode('From '),h('b',null,m[1]),
+   document.createTextNode(' \u00b7 gift: '),
+   h('b',null,m[2].replace(/,?\s*receipt\s+\S+$/i,'')))}
  else if(im){parseClear();const low=v.trim().toLowerCase();
-  $('parse').innerHTML=im[1]?`Draft a thank-you for <b>${esc(im[1])}</b>. Nothing logs until you approve.`
-  :/^(recall|find|who gave)/.test(low)?'Semantic recall over the register, computed locally on the Sprite. Changes nothing.'
+  if(im[1])parseBox.replaceChildren(
+   document.createTextNode('Draft a thank-you for '),h('b',null,im[1]),
+   document.createTextNode('. Nothing logs until you approve.'));
+  else parseBox.textContent=/^(recall|find|who gave)/.test(low)?'Semantic recall over the register, computed locally on the Sprite. Changes nothing.'
   :/^(morning|good morning)/.test(low)?'Your morning digest: owed, drafts waiting, first action. Sends nothing.'
   :/^run|prepare|do the/.test(low)?'Run the agent loop: observe, plan, prepare drafts, verify. Approves nothing.'
   :'Report who is still owed a thank-you. Changes nothing.'}
@@ -749,21 +827,23 @@ function countUp(el,to){if(RM){el.textContent=to;return}const t0=performance.now
 /* Morning digest: computed on the Sprite, surfaced proactively once
    each morning; optional browser notification only with permission. */
 function renderMorning(d,scroll){const box=$('morning');if(!d)return;
- box.className='plan digest-card on';
- box.innerHTML='<span class="label">Morning digest · '+esc(d.local_date)+'</span>'
-  +'<div class="lines"><p><b>'+esc(d.headline)+'</b></p>'
-  +d.lines.map(l=>'<p>'+esc(l)+'</p>').join('')
-  +'<p><b>First action:</b> '+esc(d.first_action)+'</p></div>'
-  +'<div class="row"><button class="btn ghost small" id="digest-copy">Copy digest</button>'
-  +('Notification' in window&&Notification.permission==='default'
-    ?'<button class="btn ghost small" id="digest-notify">Notify me each morning</button>':'')
-  +'<span class="chips-note">Computed on the Sprite. Nothing is sent anywhere.</span></div>';
- $('digest-copy').onclick=()=>copyText(d.text,'Morning digest copied.');
- const nb=$('digest-notify');
- if(nb)nb.onclick=async()=>{const perm=await Notification.requestPermission();
-  if(perm==='granted'){new Notification('GiftDesk morning digest',{body:d.headline});
-   $('toast').textContent='Morning notifications on for this browser.'}
-  else $('toast').textContent='Notifications stayed off. The digest still shows here each morning.'};
+ box.className='plan digest-card on';box.replaceChildren();
+ const lines=h('div','lines'),head=h('p');
+ head.append(h('b',null,d.headline));lines.append(head);
+ (d.lines||[]).forEach(l=>lines.append(h('p',null,l)));
+ const first=h('p');first.append(h('b',null,'First action:'),
+  document.createTextNode(' '+d.first_action));lines.append(first);
+ const row=h('div','row');
+ row.append(mkBtn('btn ghost small','Copy digest',
+  ()=>copyText(d.text,'Morning digest copied.')));
+ if('Notification' in window&&Notification.permission==='default')
+  row.append(mkBtn('btn ghost small','Notify me each morning',async()=>{
+   const perm=await Notification.requestPermission();
+   if(perm==='granted'){new Notification('GiftDesk morning digest',{body:d.headline});
+    $('toast').textContent='Morning notifications on for this browser.'}
+   else $('toast').textContent='Notifications stayed off. The digest still shows here each morning.'}));
+ row.append(h('span','chips-note','Computed on the Sprite. Nothing is sent anywhere.'));
+ box.append(h('span','label','Morning digest \u00b7 '+d.local_date),lines,row);
  if(scroll)box.scrollIntoView({behavior:'smooth'})}
 async function morning(){try{const d=await api('/api/morning-digest',
    {tz_offset_minutes:-new Date().getTimezoneOffset()});
@@ -800,7 +880,8 @@ def share_page(share: dict | None) -> str:
                  f"Ledger {'hash check passed' if share['ledger_valid'] else 'hash check FAILED'}"
                  f" · head <code>{_html.escape(share['ledger_head'][:12])}…</code>"
                  + (f" · <a href='{_html.escape(share['issue_url'])}'>GitHub log</a>"
-                    if share.get("issue_url") else
+                    if str(share.get("issue_url") or "").startswith(
+                        "https://github.com/") else
                     " · not logged to GitHub (demo guard or dry-run)")
                  + "</p>")
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -962,5 +1043,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
-    print(f"GiftDesk listening on http://0.0.0.0:{port}")
+    print(f"GiftDesk listening on port {port}")
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
