@@ -123,8 +123,9 @@ number of GitHub issues logged, the number of receipts saved, and the
 number of decisions made.
 
 The sample data has 8 gifts from 7 people. Maya appears twice. Four
-gifts are marked thanked, four are not, and one draft is waiting for
-approval.
+gifts are marked thanked, four are not, five receipts are saved, and
+one draft is waiting for approval. On the live demo, real visitor
+gifts and approvals add to these numbers, so the page may show more.
 
 | Check | Where to see it |
 |---|---|
@@ -142,7 +143,7 @@ approval.
 python3 server.py            # page and API on http://0.0.0.0:8080
 ./run.sh                     # supervised: restart on crash, backoff 2s-60s
 python3 agent.py             # short demo in the terminal
-python3 -m unittest -v       # 40 tests
+python3 -m unittest -v       # 44 tests
 ```
 
 On the Sprite, run `./run.sh` instead of bare `python3 server.py` so a
