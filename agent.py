@@ -203,7 +203,7 @@ def ledger_read(limit: int = 100) -> list[dict]:
             "approval.requested": "Queued for approval; nothing logged to GitHub",
             "approval.edited": "Draft updated; nothing logged to GitHub",
             "approval.tone": "Draft tone changed; nothing logged to GitHub",
-            "demo.seeded": "Demo register seeded; nothing logged to GitHub",
+            "demo.seeded": "Sample data loaded; nothing logged to GitHub",
             "agent.run": "Agent loop ran; drafts prepared, nothing logged to GitHub",
             "approval.rejected": "Rejected; nothing logged to GitHub",
             "approval.failed": "Connector failed; still pending",
@@ -212,6 +212,19 @@ def ledger_read(limit: int = 100) -> list[dict]:
                 if delivery.get("issue_number") else "Approved"),
         }.get(row.get("event"), "Recorded"))
         row.setdefault("issue_url", payload.get("issue_url") or delivery.get("issue_url"))
+        row["event_label"] = {
+            "gift.added": "Gift recorded",
+            "approval.requested": "Draft queued",
+            "approval.edited": "Draft edited",
+            "approval.tone": "Draft tone changed",
+            "approval.approved": "Draft approved",
+            "approval.rejected": "Draft rejected",
+            "approval.failed": "Logging failed",
+            "agent.run": "Agent run",
+            "demo.seeded": "Sample data loaded",
+        }.get(row.get("event"), str(row.get("event", "Recorded")).replace(".", " ").replace("_", " ").title())
+        if row.get("event") in ("demo.seeded", "agent.run") and not payload.get("target"):
+            row["target"] = "Sample register" if row["event"] == "demo.seeded" else "Agent loop"
     return rows[-limit:]
 
 
@@ -615,7 +628,7 @@ def agent_run(limit: int = 3, client_id: str | None = None) -> dict:
     steps.append({
         "step": "observe",
         "detail": (f"{before['gifts']} gifts, {before['awaiting_thanks']} "
-                   f"still owed, {before['pending_approvals']} draft(s) "
+                   f"still owed, {_plural(before['pending_approvals'], 'draft')} "
                    "already waiting"),
         "evidence": {"ledger_entries": before["ledger_entries"],
                      "ledger_valid": before["ledger_valid"]},
@@ -640,14 +653,14 @@ def agent_run(limit: int = 3, client_id: str | None = None) -> dict:
                         "gift": step["gift"]})
     steps.append({
         "step": "act",
-        "detail": (f"prepared {len(created)} draft(s): "
+        "detail": (f"prepared {_plural(len(created), 'draft')}: "
                    + (", ".join(c["person"] for c in created) or "none needed")
                    + "; approved nothing, logged nothing to GitHub"),
         "evidence": {"drafts_created": created},
     })
     entry = ledger_append("agent.run", {
         "target": "Agent loop",
-        "result": (f"Prepared {len(created)} draft(s); "
+        "result": (f"Prepared {_plural(len(created), 'draft')}; "
                    "nothing logged to GitHub"),
         "drafts_created": [c["approval_id"] for c in created],
         "owed_before": before["awaiting_thanks"],
@@ -656,7 +669,7 @@ def agent_run(limit: int = 3, client_id: str | None = None) -> dict:
     steps.append({
         "step": "verify",
         "detail": (f"ledger hash chain {'valid' if valid else 'BROKEN'}; "
-                   f"{stats()['pending_approvals']} draft(s) now waiting "
+                   f"{_plural(stats()['pending_approvals'], 'draft')} now waiting "
                    "for owner approval"),
         "evidence": {"ledger_valid": valid, "head_hash": entry["hash"]},
     })
@@ -668,6 +681,10 @@ def agent_run(limit: int = 3, client_id: str | None = None) -> dict:
                       "logged_to_github": 0, "approved_by_agent": 0}}
 
 
+def _plural(n, one, many=None):
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
 def digest() -> str:
     """Plain-text season digest the owner can read or paste anywhere."""
     s = stats()
@@ -675,15 +692,15 @@ def digest() -> str:
         f"GiftDesk digest: {s['gifts']} gifts from {s['givers']} people, "
         f"{s['thanked']} thanked ({s['impact']['thank_you_rate']}%), "
         f"{s['awaiting_thanks']} still owed, "
-        f"{s['pending_approvals']} draft(s) waiting for approval.",
-        f"{s['impact']['issues_logged']} thank-you(s) logged to GitHub, "
-        f"{s['impact']['receipts_kept']} receipt(s) saved, "
+        f"{_plural(s['pending_approvals'], 'draft')} waiting for approval.",
+        f"{_plural(s['impact']['issues_logged'], 'thank-you')} logged to GitHub, "
+        f"{_plural(s['impact']['receipts_kept'], 'receipt')} saved, "
         "0 logged without approval.",
     ]
     for step in agent_plan(limit=3):
         verb = "Review the draft for" if step["kind"] == "sign" else "Write a draft for"
         lines.append(f"Next: {verb} {step['person']} ({step['gift']}, "
-                     f"waiting {step['days_waiting']} day(s)).")
+                     f"waiting {_plural(step['days_waiting'], 'day')}).")
     if s["repeat_givers"]:
         names = ", ".join(m["person"] for m in giver_memory() if m["repeat"])
         lines.append(f"Repeat givers remembered: {names}.")
@@ -704,7 +721,6 @@ _SYNONYM_GROUPS = [
     ("vinyl", "music", "record", "album", "song", "audio"),
     ("notebook", "journal", "writing", "notes", "diary", "paper"),
     ("headphones", "audio", "music", "sound", "earbuds"),
-    ("gift", "present"),
     ("birthday", "bday"),
     ("holiday", "christmas", "festive", "season"),
     ("housewarming", "home", "house", "apartment"),
@@ -748,12 +764,9 @@ def semantic_recall(query: str, limit: int = 5) -> list[dict]:
     if not q_tokens:
         raise ValueError("Recall needs a word to search for, e.g. recall reading")
     limit = max(1, min(20, int(limit or 5)))
-    drafts: dict[str, str] = {}
-    for a in load_approvals():
-        drafts.setdefault(a["gift_id"], a.get("draft", ""))
     docs = []
     for g in load_gifts():
-        status = "thanked approved" if g["thanked"] else "owed waiting unthanked"
+        status = "thanked approved" if g["thanked"] else "owed waiting pending"
         if not g["thanked"]:
             try:
                 filed = _dt.datetime.fromisoformat(g["at"])
@@ -763,9 +776,10 @@ def semantic_recall(query: str, limit: int = 5) -> list[dict]:
             except (KeyError, ValueError):
                 days = 0
             status += " overdue" if days >= 7 else " due" if days >= 3 else " fresh"
+        # Only register facts + status: draft/memory text caused false
+        # positives (every draft says "thank you" and "gift").
         text = " ".join([g["person"], g["gift"], g.get("occasion", ""),
-                         g.get("receipt", ""), status,
-                         gift_memory_summary(g), drafts.get(g["id"], "")])
+                         g.get("receipt", ""), status])
         docs.append((g, _tokens(text)))
     if not docs:
         return []
@@ -831,12 +845,12 @@ def morning_digest(now: _dt.datetime | None = None,
     hour = local.hour
     greeting = ("Good morning" if 5 <= hour < 12 else
                 "Good afternoon" if 12 <= hour < 18 else
-                "Good evening" if 18 <= hour < 23 else "Still up")
+                "Good evening" if 18 <= hour < 23 else "Good night")
     s, nudges, plan = stats(), proactive_nudges(now), agent_plan()
     overdue = [n for n in nudges if n["urgency"] == "overdue"]
     lines = []
     if s["pending_approvals"]:
-        lines.append(f"{s['pending_approvals']} draft(s) waiting for your "
+        lines.append(f"{_plural(s['pending_approvals'], 'draft')} waiting for your "
                      "approval. Approving is the only step that logs anything.")
     if overdue:
         lines.append("Overdue: " + ", ".join(
@@ -850,15 +864,15 @@ def morning_digest(now: _dt.datetime | None = None,
         lines.append("Nobody is owed a thank-you. The register is clean.")
     lines.append(f"Season so far: {s['thanked']}/{s['gifts']} thanked "
                  f"({s['impact']['thank_you_rate']}%), "
-                 f"{s['impact']['receipts_kept']} receipt(s) saved, "
+                 f"{_plural(s['impact']['receipts_kept'], 'receipt')} saved, "
                  "0 logged without approval.")
     top = plan[0] if plan else None
     first_action = (
         f"{'Review the draft for' if top['kind'] == 'sign' else 'Write a draft for'} "
         f"{top['person']} ({top['gift']})." if top else
-        "Nothing needs you. Enjoy the morning.")
-    headline = (f"{greeting}. {s['awaiting_thanks']} thank-you(s) still owed, "
-                f"{s['pending_approvals']} draft(s) waiting.")
+        "Nothing needs you right now.")
+    headline = (f"{greeting}. {_plural(s['awaiting_thanks'], 'thank-you')} still owed, "
+                f"{_plural(s['pending_approvals'], 'draft')} waiting.")
     text = "\n".join([f"GiftDesk morning digest — "
                       f"{local.strftime('%A %d %B %Y')}", headline,
                       *lines, f"First action: {first_action}"])
@@ -1239,8 +1253,8 @@ def seed_demo(client_id: str | None = None) -> dict:
                 pass
     if created:
         ledger_append("demo.seeded", {
-            "target": "Demo register",
-            "result": f"Seeded {len(created)} demo gifts; nothing logged to GitHub"})
+            "target": "Sample register",
+            "result": f"Loaded {_plural(len(created), 'sample gift')}; nothing logged to GitHub"})
     return {"created": created, "skipped": skipped,
             "gifts": len(load_gifts()), "nudges": proactive_nudges(),
             "pending_drafts": sum(1 for a in load_approvals() if a["status"] == "pending")}
