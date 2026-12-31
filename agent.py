@@ -418,38 +418,79 @@ def proactive_nudges(now: _dt.datetime | None = None) -> list[dict]:
     return nudges
 
 
+_OCCASIONS = ("birthday", "housewarming", "holiday", "christmas",
+              "wedding", "anniversary")
+_MAX_COMMAND = 500
+
+
+def _strip_trailing_clause(raw: str, marker: str) -> tuple[str, str] | None:
+    """Remove a trailing '<marker> <value>' clause without regex.
+
+    Linear string scan only (Sonar S8786): the value is the final
+    whitespace-separated token(s) after the last marker occurrence.
+    Returns (remaining, value) or None.
+    """
+    low = raw.lower()
+    idx = low.rfind(marker)
+    if idx <= 0:
+        return None
+    value = raw[idx + len(marker):].strip().rstrip(".").strip()
+    if not value:
+        return None
+    return raw[:idx].rstrip(" ,;"), value
+
+
 def parse_command_full(text: str) -> dict:
     """Parse 'Maya gave me a book, receipt R-1041, for my birthday'.
 
     Receipt and occasion clauses are optional and can appear in either
     order. Returns person/gift/receipt/occasion ready for add_gift.
+    Implemented with bounded string operations, no backtracking regex
+    over user input (Sonar S8786).
     """
-    import re
     raw = str(text or "").strip()
-    receipt, occasion = "", "Holiday"
-    m = re.search(r"[,;]?\s*receipt\s+(?:number\s+)?([A-Za-z0-9][\w\-/]*)\s*\.?\s*$",
-                  raw, re.IGNORECASE)
-    if m:
-        receipt, raw = m.group(1), raw[:m.start()].rstrip(" ,;")
-    m = re.search(r"[,;]?\s*for\s+(?:my\s+|the\s+)?"
-                  r"(birthday|housewarming|holiday|christmas|wedding|anniversary)"
-                  r"\s*\.?\s*$", raw, re.IGNORECASE)
-    if m:
-        occasion = m.group(1).capitalize()
-        if occasion == "Christmas":
-            occasion = "Holiday"
-        raw = raw[:m.start()].rstrip(" ,;")
-        # Receipt clause may have sat before the occasion clause.
-        m2 = re.search(r"[,;]?\s*receipt\s+(?:number\s+)?([A-Za-z0-9][\w\-/]*)\s*$",
-                       raw, re.IGNORECASE)
-        if m2 and not receipt:
-            receipt, raw = m2.group(1), raw[:m2.start()].rstrip(" ,;")
-    match = re.match(r"^\s*(.+?)\s+gave me\s+(?:a|an|the)?\s*(.+?)\s*\.?\s*$",
-                     raw, re.IGNORECASE)
-    if not match:
+    if len(raw) > _MAX_COMMAND:
         raise ValueError("Try: Maya gave me a book")
-    return {"person": _clean(match.group(1), "person"),
-            "gift": _clean(match.group(2), "gift"),
+    receipt, occasion = "", "Holiday"
+    # Two passes so receipt/occasion clauses work in either order.
+    for _ in range(2):
+        stripped = _strip_trailing_clause(raw, " receipt ")
+        if stripped and not receipt:
+            candidate, value = stripped
+            if value.lower().startswith("number "):
+                value = value[7:].strip()
+            if value and (value[0].isalnum()) and all(
+                    ch.isalnum() or ch in "_-/" for ch in value):
+                raw, receipt = candidate, value
+                continue
+        low = raw.lower().rstrip(".").rstrip()
+        matched = False
+        for name in _OCCASIONS:
+            for prefix in (" for my ", " for the ", " for "):
+                suffix = prefix + name
+                if low.endswith(suffix):
+                    raw = raw[:len(raw) - len(suffix)].rstrip(" ,;")
+                    occasion = "Holiday" if name == "christmas" else name.capitalize()
+                    matched = True
+                    break
+            if matched:
+                break
+        if not matched:
+            break
+    marker = " gave me "
+    idx = raw.lower().find(marker)
+    if idx <= 0:
+        raise ValueError("Try: Maya gave me a book")
+    person = raw[:idx].strip()
+    gift = raw[idx + len(marker):].strip().rstrip(".").strip()
+    for article in ("a ", "an ", "the "):
+        if gift.lower().startswith(article):
+            gift = gift[len(article):].strip()
+            break
+    if not person or not gift:
+        raise ValueError("Try: Maya gave me a book")
+    return {"person": _clean(person, "person"),
+            "gift": _clean(gift, "gift"),
             "receipt": receipt[:MAX_FIELD], "occasion": occasion}
 
 
@@ -479,28 +520,47 @@ def handle_command(text: str, client_id: str = "local") -> dict:
     - "morning digest" / "good morning" returns the proactive digest.
     Drafting still sends nothing; approval remains a separate human act.
     """
-    import re
     raw = str(text or "").strip()
-    if re.match(r"^(run|prepare\b.*|do the next steps?|agent run)\b",
-                raw, re.IGNORECASE):
+    if len(raw) > _MAX_COMMAND:
+        raise ValueError("Try: Maya gave me a book")
+    low = raw.lower().rstrip(".?!").strip()
+    words = low.split()
+    first = words[0] if words else ""
+    if first in ("run", "prepare") or low.startswith(
+            ("do the next step", "agent run")):
         return agent_run(client_id=client_id)
-    if re.match(r"^(morning digest|good morning|morning)\b", raw, re.IGNORECASE):
+    if low in ("morning digest", "good morning", "morning"):
         return {"intent": "morning", "morning_digest": morning_digest(),
                 "digest": digest(), "plan": agent_plan()}
-    m = re.match(r"^(?:recall|find|search(?:\s+for)?|who gave me|"
-                 r"what did .+? give me(?:\s+for)?)\s+(.+?)\s*\??\s*$",
-                 raw, re.IGNORECASE)
-    if m:
-        query = _clean(m.group(1), "query")
+    recall_query = None
+    for prefix in ("recall ", "find ", "search for ", "search ",
+                   "who gave me "):
+        if low.startswith(prefix):
+            recall_query = raw[len(prefix):].strip().rstrip("?").strip()
+            break
+    if recall_query is None and low.startswith("what did ") and \
+            " give me" in low:
+        tail = raw[low.index(" give me") + len(" give me"):].strip()
+        recall_query = tail[4:].strip() if tail.lower().startswith("for ") else tail
+    if recall_query:
+        query = _clean(recall_query, "query")
         return {"intent": "recall", "query": query,
                 "results": semantic_recall(query)}
-    if re.match(r"^(who\b.*\bthank|status|summary|digest)\b", raw, re.IGNORECASE):
+    if low in ("status", "summary", "digest") or (
+            first == "who" and "thank" in words):
         return {"intent": "status", "digest": digest(),
                 "nudges": proactive_nudges(), "plan": agent_plan()}
-    m = re.match(r"^(?:please\s+)?(?:thank|draft(?:\s+a)?\s+thank-?you\s+for)\s+"
-                 r"(.+?)\s*\.?\s*$", raw, re.IGNORECASE)
-    if m:
-        person = _clean(m.group(1), "person")
+    thank_person = None
+    body = raw[7:].strip() if low.startswith("please ") else raw
+    body_low = body.lower()
+    for prefix in ("thank ", "draft a thank-you for ",
+                   "draft thank-you for ", "draft a thank you for ",
+                   "draft thank you for "):
+        if body_low.startswith(prefix):
+            thank_person = body[len(prefix):].strip().rstrip(".").strip()
+            break
+    if thank_person:
+        person = _clean(thank_person, "person")
         owed = [g for g in load_gifts()
                 if g["person"].lower() == person.lower() and not g["thanked"]]
         if not owed:
