@@ -435,7 +435,7 @@ h1 .grad{background-size:180% 100%;animation:shine 7s ease-in-out infinite alter
      title="Speak instead of typing (browser speech recognition, free). Transcript fills the box only.">
      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg>
     </button>
-    <button class="btn" type="submit">Save gift</button>
+    <button class="btn" id="command-submit" type="submit">Save gift</button>
    </div>
   </form>
   <p class="parse" id="parse" aria-live="polite">Try: Maya gave me a book, receipt R-1041 · thank Maya · run · recall something to read · morning digest</p>
@@ -493,9 +493,9 @@ h1 .grad{background-size:180% 100%;animation:shine 7s ease-in-out infinite alter
   2. GiftDesk saves gifts on the Sprite, remembers repeat givers, and ranks the next actions above.
   3. You edit or reject each draft, or approve it. 4. Only then does the Sprites GitHub connector
   log it as a GitHub issue. The GitHub credential is added outside the Sprite, so it never sits on the Sprite.
-  Every step is written to the hash-chained ledger above. The demo guard is on by
-  default: visitor approvals are recorded on the Sprite and log nothing to GitHub;
-  real logging needs the owner token. Approval also issues a share link (/thanks/…)
+  Every step is written to the hash-chained ledger above. <span id="guard-note">The demo guard is on
+  by default: visitor approvals are recorded on the Sprite and log nothing to GitHub;
+  real logging needs the owner token.</span> Approval also issues a share link (/thanks/…)
   so the owner can send the note to the giver through their own WhatsApp or email.</p>
   <p class="sec-note"><a href="https://github.com/lunoxzunox-svg/gift-desk" target="_blank" rel="noopener">Read the code on GitHub</a></p>
  </section>
@@ -556,6 +556,10 @@ function renderGifts(){
 }
 async function load(){const s=STATE=await api('/api/state'),c=s.stats.connector,im=s.stats.impact||{};
  $('mode').textContent=c.connector+' connector · '+c.mode+' · credential on Sprite: no';
+ const gn=$('guard-note');
+ if(gn)gn.textContent=(s.stats.guardrails&&s.stats.guardrails.demo_guard)
+  ?'The demo guard is on: visitor approvals are recorded on the Sprite and log nothing to GitHub; real logging needs the owner token.'
+  :'For this judging window the demo guard is off, so an approval here can log a real GitHub issue, still rate-limited and capped per day. The code default is guard on.';
  $('dot').className='dot'+(c.mode==='live-gateway'?' live':'');
  const statsBox=$('stats');statsBox.replaceChildren();
  [['Gifts recorded',s.stats.gifts],['Thanked',s.stats.thanked],
@@ -657,7 +661,7 @@ async function load(){const s=STATE=await api('/api/state'),c=s.stats.connector,
   thead.append(htr);const tbody=h('tbody');
   rows.forEach((e,i)=>{const tr=h('tr','row');
    tr.style.setProperty('--d',(i*0.03)+'s');
-   const c1=h('td');c1.append(h('span','ev',e.event),h('div','when',e.at_readable||''));
+   const c1=h('td');c1.append(h('span','ev',e.event_label||e.event),h('div','when',e.at_readable||''));
    const c2=h('td');c2.append(h('b',null,e.target||''));
    if(e.n>1)c2.append(document.createTextNode(' '),h('span','count','\u00d7'+e.n));
    const c3=h('td',null,(e.result||'')+' ');
@@ -704,7 +708,7 @@ function parseError(msg){const f=$('command'),i=$('command-text'),p=$('parse');
  p.className='parse error';p.textContent=msg;i.focus();i.select()}
 function parseClear(){const f=$('command'),i=$('command-text'),p=$('parse');
  f.classList.remove('invalid');i.removeAttribute('aria-invalid');p.className='parse'}
-async function fileCommand(text){const chips=document.querySelectorAll('.chip'),btn=document.querySelector('#command .btn');
+async function fileCommand(text){const chips=document.querySelectorAll('.chip'),btn=$('command-submit');
  chips.forEach(c=>c.disabled=true);btn.disabled=true;$('toast').textContent='Saving...';
  try{const r=await api('/api/command',{text});parseClear();
   $('command-text').value='';$('parse').textContent='Try: Maya gave me a book, receipt R-1041 · thank Maya · run · recall something to read · morning digest';
@@ -726,10 +730,10 @@ async function fileCommand(text){const chips=document.querySelectorAll('.chip'),
    ?(r.results.length?'Recall found '+r.results.length+': '+r.results.map(x=>x.person+' ('+x.gift+')').join(', ')+'.':'Recall found nothing for that.')
    :r.intent==='morning'?r.morning_digest.headline
    :r.intent==='run'
-   ?'Agent run done: '+r.created_drafts.length+' draft(s) prepared. Nothing approved or logged.'
+   ?'Agent run done: '+r.created_drafts.length+' draft'+(r.created_drafts.length===1?'':'s')+' prepared. Nothing approved or logged.'
    :r.intent==='draft'
    ?(r.already_waiting?'A draft for '+r.gift.person+' is already waiting below.':'Draft for '+r.gift.person+' is ready below. Nothing logged yet.')
-   :r.intent==='status'?(r.nudges.length?r.nudges.length+' thank-you(s) still owed. See Next actions below.':'Nobody is owed a thank-you. All caught up.')
+   :r.intent==='status'?(r.nudges.length?r.nudges.length+' thank-you'+(r.nudges.length===1?'':'s')+' still owed. See Next actions below.':'Nobody is owed a thank-you. All caught up.')
    :'Gift saved.';await load();
   if(r.intent==='draft')document.getElementById('queue').scrollIntoView({behavior:'smooth'})}
  catch(e){$('toast').textContent='';parseError(e.message+' Nothing was saved.')}
