@@ -5,12 +5,22 @@ Routes:
   GET  /                 dashboard (full English; see DESIGN.md)
   GET  /api/state        gifts, approvals, ledger, stats, connector status
   POST /api/gifts        {person, gift, receipt?, occasion?}
+  POST /api/command      {text} six intents: record/thank/report/run/recall/digest
   POST /api/approvals    {gift_id, tone?}     queue a thank-you draft
   POST /api/approvals/edit {approval_id, draft}  edit a pending draft
   POST /api/approvals/tone {approval_id, tone}   regenerate draft in a tone
   POST /api/seed         {}                   load sample gifts
   POST /api/decide       {approval_id, approve: bool}
+  POST /api/run          {limit?}             bounded agent loop (drafts only)
+  POST /api/recall       {query, limit?}      local semantic recall (read-only)
+  POST /api/morning-digest {tz_offset_minutes?} proactive morning digest
+  GET  /thanks/<token>   shareable approved thank-you (capability link)
+  GET  /favicon.svg, /og.svg  signed-gift mark and share card
   GET  /healthz          health check and connector mode
+
+Demo guard is on by default: visitor approvals are recorded and log
+nothing to GitHub. Real issues need X-GiftDesk-Owner matching
+GIFTDESK_OWNER_TOKEN, or GIFTDESK_DEMO_GUARD=0 set explicitly.
 
 Add/approve are per-client rate-limited and real connector issues are
 capped per UTC day (see agent.guardrail_config); A blocked request gets
@@ -18,14 +28,36 @@ capped per UTC day (see agent.guardrail_config); A blocked request gets
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import agent
 
-FAVICON_SVG = """<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#6d5cff'/><stop offset='.55' stop-color='#d84fd8'/><stop offset='1' stop-color='#ff7a59'/></linearGradient></defs><rect width='64' height='64' rx='16' fill='url(#g)'/><text x='31' y='46' text-anchor='middle' font-family='Arial,Helvetica,sans-serif' font-size='40' font-weight='800' fill='#ffffff'>G</text></svg>"""
-OG_SVG = """<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 630'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#6d5cff'/><stop offset='.55' stop-color='#d84fd8'/><stop offset='1' stop-color='#ff7a59'/></linearGradient></defs><rect width='1200' height='630' fill='#f5f6fb'/><rect x='80' y='80' width='96' height='96' rx='24' fill='url(#g)'/><text x='128' y='150' text-anchor='middle' font-family='Arial,Helvetica,sans-serif' font-size='60' font-weight='800' fill='#ffffff'>G</text><text x='80' y='300' font-family='Arial,Helvetica,sans-serif' font-size='84' font-weight='800' fill='#10122b'>GiftDesk</text><text x='80' y='390' font-family='Arial,Helvetica,sans-serif' font-size='40' fill='#555b7d'>Approve each thank-you before it is logged.</text><text x='80' y='460' font-family='Arial,Helvetica,sans-serif' font-size='32' fill='#555b7d'>A personal agent on a Fly Sprite. Nothing logged without approval.</text></svg>"""
+# Identity: "the signed gift" - a gift box signed with a check swoosh.
+# Wordmark stays text-only in the header (owner pick); the signed mark
+# lives on favicon, OG card and the share page, where a symbol is needed.
+_MARK = ("<rect x='14' y='30' width='36' height='8' rx='2' fill='#fff'/>"
+         "<rect x='17' y='40' width='30' height='14' rx='2' fill='#fff'/>"
+         "<path d='M20 22 L29 29 L46 10' fill='none' stroke='#fff' "
+         "stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/>")
+FAVICON_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+ "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>"
+ "<stop offset='0' stop-color='#6d5cff'/><stop offset='.55' stop-color='#d84fd8'/>"
+ "<stop offset='1' stop-color='#ff7a59'/></linearGradient></defs>"
+ "<rect width='64' height='64' rx='16' fill='url(#g)'/>" + _MARK + "</svg>")
+OG_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 630'>"
+ "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>"
+ "<stop offset='0' stop-color='#6d5cff'/><stop offset='.55' stop-color='#d84fd8'/>"
+ "<stop offset='1' stop-color='#ff7a59'/></linearGradient></defs>"
+ "<rect width='1200' height='630' fill='#f5f6fb'/>"
+ "<g transform='translate(80,70) scale(2.2)'><rect width='64' height='64' rx='16' fill='url(#g)'/>"
+ + _MARK + "</g>"
+ "<text x='80' y='330' font-family='Arial,Helvetica,sans-serif' font-size='96' font-weight='800' fill='#10122b'>Gift<tspan fill='#d84fd8'>Desk</tspan></text>"
+ "<text x='80' y='420' font-family='Arial,Helvetica,sans-serif' font-size='42' fill='#555b7d'>The agent prepares. You approve. Nothing logs without you.</text>"
+ "<g transform='rotate(-4 880 480)'><rect x='740' y='440' width='300' height='84' rx='14' fill='none' stroke='#0c7a4d' stroke-width='5'/>"
+ "<text x='890' y='497' text-anchor='middle' font-family='Arial,Helvetica,sans-serif' font-size='40' font-weight='800' fill='#0c7a4d'>LOGGED ✓</text></g></svg>")
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -43,7 +75,6 @@ PAGE = r"""<!doctype html>
 <meta name="twitter:image" content="https://gift-desk-catce.sprites.app/og.svg">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/favicon.svg">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236d5cff'/%3E%3Cstop offset='.55' stop-color='%23d84fd8'/%3E%3Cstop offset='1' stop-color='%23ff7a59'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='31' y='46' text-anchor='middle' font-family='Arial,Helvetica,sans-serif' font-size='40' font-weight='800' letter-spacing='-1' fill='%23ffffff'%3EG%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@800&family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
@@ -178,6 +209,19 @@ kbd{font:600 11px var(--mono);border:1px solid var(--line2);border-bottom-width:
 .chip:active{transform:scale(.97)}
 .chip:disabled{opacity:.45;cursor:wait}
 .chips-note{font-size:12.5px;color:var(--faint)}
+.mic{flex:none;width:46px;height:46px;border-radius:50%;border:1.5px solid var(--line2);
+ background:#fff;cursor:pointer;display:grid;place-items:center;color:var(--indigo);
+ transition:border-color var(--t-fast),background var(--t-fast),transform var(--t-fast) var(--ease)}
+.mic:hover{border-color:var(--indigo)}
+.mic:active{transform:scale(.95)}
+.mic svg{width:20px;height:20px}
+.mic.listening{background:var(--grad);color:#fff;border-color:transparent;animation:pulse 1.2s var(--ease) infinite}
+.mic:disabled{opacity:.4;cursor:not-allowed}
+.digest-card .lines{margin:10px 0 0;display:grid;gap:6px}
+.digest-card .lines p{font-size:14.5px;color:var(--muted)}
+.digest-card .lines b{color:var(--ink)}
+.digest-card .row{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;align-items:center}
+.recall-why{font-size:12.5px;color:var(--indigo);margin-top:3px;font-weight:500}
 #toast{min-height:22px;margin-top:12px;font-weight:600;color:var(--green)}
 #toast:empty{min-height:0;margin-top:0}
 
@@ -187,6 +231,21 @@ kbd{font:600 11px var(--mono);border:1px solid var(--line2);border-bottom-width:
 .nudge.on{display:flex}
 .nudge .label{color:var(--amber);flex:none}
 .nudge p{flex:1;font-size:14.5px}
+.plan{display:none;margin-top:18px;border-radius:22px;background:rgba(255,255,255,.85);
+ border:1px solid rgba(255,255,255,.95);padding:17px 20px;box-shadow:var(--shadow)}
+.plan.on{display:block}
+.plan .label{color:var(--indigo)}
+.plan ol{margin:10px 0 0 18px;display:grid;gap:8px}
+.plan li{font-size:14.5px;color:var(--muted)}
+.plan li b{color:var(--ink)}
+.plan li button{margin-left:10px}
+.approval .stamp{position:absolute;inset:0;display:grid;place-items:center;border-radius:28px;
+ background:rgba(255,255,255,.72);backdrop-filter:blur(2px);z-index:2;
+ font:800 30px var(--display);letter-spacing:.04em;text-transform:uppercase;
+ animation:stamp .45s var(--ease) both}
+.approval .stamp.ok{color:var(--green)}
+.approval .stamp.no{color:var(--muted)}
+@keyframes stamp{from{opacity:0;transform:scale(1.35) rotate(-4deg)}to{opacity:1;transform:scale(1) rotate(-4deg)}}
 .nudge .more{font:600 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--amber);flex:none}
 
 /* work */
@@ -350,8 +409,9 @@ h1 .grad{background-size:180% 100%;animation:shine 7s ease-in-out infinite alter
    <p class="kicker"><i></i>Live on a Fly Sprite · Hack-mas 2026</p>
    <h1>Keep track of gifts.<br><span class="grad">Approve each thank-you.</span></h1>
    <p class="lede">Type who gave you what. GiftDesk saves the gift and writes a thank-you
-   draft. It logs the note to GitHub only after you approve it. The GitHub credential
-   stays outside the Sprite.</p>
+   draft. Run the agent and it prepares the next drafts itself, with a step-by-step
+   report. It logs to GitHub only after you approve, and approval gives you a
+   share link so the note can reach the giver. The GitHub credential stays outside the Sprite.</p>
    <span class="label" id="today"></span>
   </div>
   <section class="console" aria-label="Outcomes">
@@ -370,26 +430,37 @@ h1 .grad{background-size:180% 100%;animation:shine 7s ease-in-out infinite alter
    <div class="field">
     <input id="command-text" name="text" placeholder="Maya gave me a book" required maxlength="200"
      autocomplete="off" aria-label="Tell GiftDesk who gave you what">
+    <button type="button" class="mic" id="mic" aria-pressed="false"
+     aria-label="Voice capture: speak instead of typing. The transcript only fills the box; nothing saves until you confirm."
+     title="Speak instead of typing (browser speech recognition, free). Transcript fills the box only.">
+     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg>
+    </button>
     <button class="btn" type="submit">Save gift</button>
    </div>
   </form>
-  <p class="parse" id="parse" aria-live="polite">Use this format: Maya gave me a book.</p>
-  <div class="chips" role="group" aria-label="Examples. Clicking one saves it right away">
-   <button type="button" class="chip" data-say="Maya gave me a book">Maya: book</button>
-   <button type="button" class="chip" data-say="Rina gave me a candle">Rina: candle</button>
-   <button type="button" class="chip" data-say="Tom gave me a scarf">Tom: scarf</button>
-   <span class="chips-note">Clicking an example saves it right away.</span>
+  <p class="parse" id="parse" aria-live="polite">Try: Maya gave me a book, receipt R-1041 · thank Maya · run · recall something to read · morning digest</p>
+  <div class="chips" role="group" aria-label="Examples. Clicking one fills the box; nothing saves until you click Save gift">
+   <button type="button" class="chip" data-say="Maya gave me a book, receipt R-1041">Maya: book + receipt</button>
+   <button type="button" class="chip" data-say="thank Tom">thank Tom</button>
+   <button type="button" class="chip" data-say="run">run the agent</button>
+   <button type="button" class="chip" data-say="who do I still need to thank?">who is still owed?</button>
+   <button type="button" class="chip" data-say="recall something to read">recall: reading</button>
+   <button type="button" class="chip" data-say="morning digest">morning digest</button>
+   <span class="chips-note">Examples only fill the box. Nothing saves until you click Save gift.</span>
   </div>
   <p id="toast" role="status" aria-live="polite"></p>
  </section>
 
+ <section class="plan digest-card" id="morning" aria-label="Morning digest"></section>
  <div class="nudge" id="nudge" role="status" aria-live="polite"></div>
+ <section class="plan" id="plan" aria-label="Next actions"></section>
+ <section class="plan" id="run-report" aria-label="Agent run report"></section>
 
  <div class="work reveal">
   <section class="col-l" id="register" aria-labelledby="gifts-h">
    <div class="sec-head"><h2 id="gifts-h">Register</h2><span class="count" id="gifts-count"></span></div>
    <p class="sec-note">Gifts you have recorded. The tag on each gift shows whether you have approved a thank-you.</p>
-   <input class="search" id="search" type="search" placeholder="Search the register…" aria-label="Search gifts">
+   <input class="search" id="search" type="search" placeholder="Search or recall: reading, warm clothing, overdue…" aria-label="Search gifts by meaning">
    <div id="gifts"></div>
    <div class="addbox">
     <h3>Add a gift</h3>
@@ -418,10 +489,14 @@ h1 .grad{background-size:180% 100%;animation:shine 7s ease-in-out infinite alter
 
  <section class="ledger-sec reveal" id="how" aria-labelledby="how-h">
   <div class="sec-head"><h2 id="how-h">How it works</h2></div>
-  <p class="sec-note">1. You type who gave you what. 2. GiftDesk saves it on the Sprite and writes a draft.
-  3. You edit or reject the draft, or approve it. 4. Only then does the Sprites GitHub connector
+  <p class="sec-note">1. You type who gave you what, or ask GiftDesk to draft a thank-you, or ask who is still owed.
+  2. GiftDesk saves gifts on the Sprite, remembers repeat givers, and ranks the next actions above.
+  3. You edit or reject each draft, or approve it. 4. Only then does the Sprites GitHub connector
   log it as a GitHub issue. The GitHub credential is added outside the Sprite, so it never sits on the Sprite.
-  Every step is written to the hash-chained ledger above.</p>
+  Every step is written to the hash-chained ledger above. The demo guard is on by
+  default: visitor approvals are recorded on the Sprite and log nothing to GitHub;
+  real logging needs the owner token. Approval also issues a share link (/thanks/…)
+  so the owner can send the note to the giver through their own WhatsApp or email.</p>
   <p class="sec-note"><a href="https://github.com/lunoxzunox-svg/gift-desk" target="_blank" rel="noopener">Read the code on GitHub</a></p>
  </section>
 
@@ -434,21 +509,31 @@ h1 .grad{background-size:180% 100%;animation:shine 7s ease-in-out infinite alter
 <script>
 const $=id=>document.getElementById(id),
 esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let STATE=null;
+let STATE=null,RECALL=null;
+async function copyText(t,msg){try{await navigator.clipboard.writeText(t)}
+ catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);
+  ta.select();document.execCommand('copy');ta.remove()}
+ $('toast').textContent=msg||'Copied.'}
+window.copyDraft=id=>copyText($('draft-'+id).value,'Note copied. Paste it wherever you talk to them.');
+window.copyNote=t=>copyText(decodeURIComponent(t),'Note copied.');
+window.copyShare=path=>copyText(location.origin+path,'Share link copied. Send it to the giver.');
 $('today').textContent=new Date().toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
  const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);return d}
 function renderGifts(){
  const q=($('search').value||'').toLowerCase(),s=STATE;
  const pending=new Set(s.approvals.filter(a=>a.status==='pending').map(a=>a.gift_id));
- const list=s.gifts.filter(g=>!q||(g.person+' '+g.gift).toLowerCase().includes(q));
+ const list=RECALL?RECALL.map(r=>({...s.gifts.find(g=>g.id===r.id),recall_why:r.why,recall_score:r.score})).filter(g=>g.id)
+  :s.gifts.filter(g=>!q||(g.person+' '+g.gift).toLowerCase().includes(q));
  $('gifts').innerHTML=list.length?list.map((g,i)=>`<article class="gift" style="--d:${Math.min(i,8)*0.03}s">
   <span class="avatar" aria-hidden="true">${esc((g.person||'?').trim().charAt(0).toUpperCase())}</span>
   <div class="who"><b>${esc(g.person)}</b> <span class="what">: ${esc(g.gift)}</span>
   ${g.thanked?'<span class="tag done">Thanked</span>':'<span class="tag wait">Not thanked yet</span>'}
   <div class="meta">${esc(g.occasion)}${g.receipt?' · receipt '+esc(g.receipt):' · no receipt saved'}</div>
-  ${g.memory_summary?`<div class="memory">${esc(g.memory_summary)}</div>`:''}</div>
-  <span class="act">${g.thanked?'':pending.has(g.id)
+  ${g.memory_summary?`<div class="memory">${esc(g.memory_summary)}</div>`:''}
+  ${g.recall_why?`<div class="recall-why">Recall match: ${esc(g.recall_why)}</div>`:''}</div>
+  <span class="act">${g.thanked?(()=>{const ap=s.approvals.find(a=>a.gift_id===g.id&&a.status==='approved');
+   return ap?`<button class="btn ghost small" onclick="copyNote('${encodeURIComponent(ap.draft)}')">Copy note</button>`:''})():pending.has(g.id)
    ?'<button class="btn ghost small" disabled>Draft ready</button>'
    :`<button class="btn small" onclick="queue('${g.id}')">Write draft</button>`}</span></article>`).join('')
  :`<div class="empty"><b>${q?'No gifts match that search.':'No gifts recorded yet.'}</b>
@@ -472,11 +557,17 @@ async function load(){const s=STATE=await api('/api/state'),c=s.stats.connector,
    ${nudges.length>1?`<span class="more">+${nudges.length-1} more waiting</span>`:''}
    <button class="btn small" onclick="${top.action==='sign'?"document.getElementById('queue').scrollIntoView({behavior:'smooth'})":`queue('${top.gift_id}')`}">${top.action==='sign'?'Review draft':'Write draft'}</button>`}
  else{nb.className='nudge';nb.innerHTML=''}
+ const plan=s.plan||[],pb=$('plan');
+ if(plan.length){pb.className='plan on';
+  pb.innerHTML='<span class="label">Next actions, ranked by GiftDesk</span><ol>'
+   +plan.slice(0,3).map(x=>`<li><b>${x.kind==='sign'?'Review draft':'Write draft'}: ${esc(x.person)}</b> (${esc(x.gift)}, waiting ${x.days_waiting} day${x.days_waiting===1?'':'s'}${x.urgency==='overdue'?', overdue':''})<button class="btn ghost small" onclick="${x.kind==='sign'?"document.getElementById('queue').scrollIntoView({behavior:'smooth'})":`queue('${x.gift_id}')`}">${x.kind==='sign'?'Review':'Draft'}</button></li>`).join('')
+   +'</ol>'}
+ else{pb.className='plan';pb.innerHTML=''}
  $('gifts-count').textContent=s.stats.gifts+' recorded';
  $('queue-count').textContent=s.stats.pending_approvals+' waiting';
  renderGifts();
  const p=s.approvals.filter(a=>a.status==='pending');
- $('approvals').innerHTML=p.length?p.map((a,i)=>`<article class="approval" style="--d:${i*0.05}s">
+ $('approvals').innerHTML=p.length?p.map((a,i)=>`<article class="approval" id="approval-${a.id}" style="--d:${i*0.05}s">
   <span class="awaiting">Waiting for approval</span>
   <p class="to">Dear ${esc(a.person)},</p>
   <label for="draft-${a.id}"><span>Draft. You can edit it.</span><span id="cc-${a.id}">${a.draft.length}/1000</span></label>
@@ -484,7 +575,15 @@ async function load(){const s=STATE=await api('/api/state'),c=s.stats.connector,
   <div class="tones" role="group" aria-label="Draft tone">${(s.tones||['warm','brief','formal','playful']).map(t=>
    `<button type="button" class="${(a.tone||'warm')===t?'on':''}" onclick="tone('${a.id}','${t}')">${t}</button>`).join('')}</div>
   <div class="dest"><b>Goes to:</b> ${esc(a.destination||'GitHub issue in lunoxzunox-svg/gift-desk (thank-you log)')}
-   through the Sprites connector. The GitHub credential is added outside the Sprite.</div>
+   through the Sprites connector. The GitHub credential is added outside the Sprite.
+   ${s.stats.guardrails&&s.stats.guardrails.demo_guard?'<b>Demo guard is on (default):</b> this approval is recorded here and logs nothing to GitHub. Real logging needs the owner token. Approval still gives you a share link for the giver.':''}</div>
+  <div class="dest"><b>Send it to ${esc(a.person)} yourself:</b>
+   <button class="btn ghost small" onclick="copyDraft('${a.id}')">Copy note</button>
+   <a class="btn ghost small" style="text-decoration:none" target="_blank" rel="noopener"
+     href="https://wa.me/?text=${encodeURIComponent(a.draft)}">WhatsApp</a>
+   <a class="btn ghost small" style="text-decoration:none"
+     href="mailto:?subject=${encodeURIComponent('Thank you')}&body=${encodeURIComponent(a.draft)}">Email</a>
+   GiftDesk never messages the giver for you.</div>
   <div class="actions">
    <button class="btn red" onclick="decide('${a.id}',true)">Approve &amp; log</button>
    <button class="btn ghost" onclick="saveDraft('${a.id}')">Save draft</button>
@@ -494,12 +593,16 @@ async function load(){const s=STATE=await api('/api/state'),c=s.stats.connector,
  const valid=s.stats.ledger_valid;
  $('ledger-valid').textContent=valid?'Hash check passed':'Hash check failed';
  $('ledger-valid').className='chain'+(valid?'':' broken');
- const rows=s.ledger.slice(-8).reverse();
+ const collapsed=[];
+ for(const e of s.ledger){const last=collapsed[collapsed.length-1];
+  if(last&&last.event===e.event&&last.target===e.target&&last.result===e.result){last.n=(last.n||1)+1;last.at_readable=e.at_readable;last.hash=e.hash}
+  else collapsed.push({...e,n:1})}
+ const rows=collapsed.slice(-8).reverse();
  $('ledger-table').innerHTML=rows.length?`<table><thead><tr>
   <th scope="col">Event</th><th scope="col">Record</th><th scope="col">Result</th><th scope="col">Hash</th></tr></thead>
   <tbody>${rows.map((e,i)=>`<tr class="row" style="--d:${i*0.03}s">
    <td><span class="ev">${esc(e.event)}</span><div class="when">${esc(e.at_readable||'')}</div></td>
-   <td><b>${esc(e.target||'')}</b></td>
+   <td><b>${esc(e.target||'')}</b>${e.n>1?` <span class="count">×${e.n}</span>`:''}</td>
    <td>${esc(e.result||'')} ${e.issue_url?`<a href="${esc(e.issue_url)}" target="_blank" rel="noopener">view issue ↗</a>`:''}</td>
    <td><code title="SHA-256 chain hash">${esc(e.hash.slice(0,12))}…</code></td></tr>`).join('')}</tbody></table>`
   :'<div class="empty"><b>No entries yet.</b><span>Entries appear here after you save a gift.</span></div>';
@@ -510,12 +613,25 @@ window.saveDraft=id=>act(()=>api('/api/approvals/edit',{approval_id:id,draft:$('
 window.queue=id=>act(()=>api('/api/approvals',{gift_id:id}),'Draft ready. Review it below before anything is logged.');
 window.tone=(id,t)=>act(()=>api('/api/approvals/tone',{approval_id:id,tone:t}),'Draft rewritten in a '+t+' tone.');
 window.seed=()=>act(()=>api('/api/seed',{}),r=>'Sample gifts loaded: '+r.created.length+' added, '+r.skipped.length+' already there.');
-window.decide=(id,ok)=>act(async()=>{const ta=$('draft-'+id);
-  if(ok&&ta.value!==ta.defaultValue)await api('/api/approvals/edit',{approval_id:id,draft:ta.value});
-  return api('/api/decide',{approval_id:id,approve:ok})},
- r=>!ok?'Rejected. Nothing was logged to GitHub.':r.delivery&&r.delivery.issue_url
-  ?`Approved and logged: <a href="${esc(r.delivery.issue_url)}" target="_blank" rel="noopener">GitHub issue #${esc(r.delivery.issue_number)}</a>.`
-   :'Approved in dry-run mode. Nothing was logged.');
+window.decide=async(id,ok)=>{const card=$('approval-'+id);
+ if(card)card.querySelectorAll('button,textarea').forEach(el=>el.disabled=true);
+ try{const ta=$('draft-'+id);
+  if(ok&&ta&&ta.value!==ta.defaultValue)await api('/api/approvals/edit',{approval_id:id,draft:ta.value});
+  const r=await api('/api/decide',{approval_id:id,approve:ok});
+  if(card){const st=document.createElement('div');
+   st.className='stamp '+(ok?'ok':'no');
+   st.textContent=!ok?'Rejected':r.delivery&&r.delivery.issue_url?'Logged ✓':'Approved ✓';
+   card.appendChild(st);
+   if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+    await new Promise(res=>setTimeout(res,700))}
+  $('toast').innerHTML=!ok?'Rejected. Nothing was logged to GitHub.'
+   :r.delivery&&r.delivery.issue_url
+    ?`Approved and logged: <a href="${esc(r.delivery.issue_url)}" target="_blank" rel="noopener">GitHub issue #${esc(r.delivery.issue_number)}</a>.`
+    :r.delivery&&r.delivery.mode==='demo-guard'
+     ?'Approved under the demo guard. Recorded on the Sprite; nothing was logged to GitHub.'
+     :'Approved in dry-run mode. Nothing was logged.';
+  await load();$('queue-h').setAttribute('tabindex','-1');$('queue-h').focus({preventScroll:true})}
+ catch(e){$('toast').textContent=e.message;await load()}};
 const PARSE_RE=/^\s*(.+?)\s+gave me\s+(?:a|an|the)?\s*(.+?)\s*\.?\s*$/i;
 function parseError(msg){const f=$('command'),i=$('command-text'),p=$('parse');
  f.classList.add('invalid');i.setAttribute('aria-invalid','true');
@@ -524,26 +640,59 @@ function parseClear(){const f=$('command'),i=$('command-text'),p=$('parse');
  f.classList.remove('invalid');i.removeAttribute('aria-invalid');p.className='parse'}
 async function fileCommand(text){const chips=document.querySelectorAll('.chip'),btn=document.querySelector('#command .btn');
  chips.forEach(c=>c.disabled=true);btn.disabled=true;$('toast').textContent='Saving...';
- try{await api('/api/command',{text});parseClear();
-  $('command-text').value='';$('parse').textContent='Use this format: Maya gave me a book.';
-  $('toast').textContent='Gift saved.';await load()}
+ try{const r=await api('/api/command',{text});parseClear();
+  $('command-text').value='';$('parse').textContent='Try: Maya gave me a book, receipt R-1041 · thank Maya · run · recall something to read · morning digest';
+  if(r.intent==='run'){const rb=$('run-report');rb.className='plan on';
+   rb.innerHTML='<span class="label">Agent run report</span><ol>'
+    +r.steps.map(x=>`<li><b>${esc(x.step)}</b>: ${esc(x.detail)}</li>`).join('')
+    +`</ol><p style="margin-top:10px;font-size:13.5px;color:var(--muted)">Proof: ledger ${r.proof.ledger_valid?'valid':'BROKEN'} · head <code>${esc(r.proof.head_hash.slice(0,12))}…</code> · logged to GitHub: 0 · approved by agent: 0</p>`;
+   rb.scrollIntoView({behavior:'smooth'})}
+  if(r.intent==='recall'){RECALL=r.results;$('search').value=r.query;
+   document.getElementById('register').scrollIntoView({behavior:'smooth'})}
+  if(r.intent==='morning')renderMorning(r.morning_digest,true);
+  $('toast').textContent=r.intent==='recall'
+   ?(r.results.length?'Recall found '+r.results.length+': '+r.results.map(x=>x.person+' ('+x.gift+')').join(', ')+'.':'Recall found nothing for that.')
+   :r.intent==='morning'?r.morning_digest.headline
+   :r.intent==='run'
+   ?'Agent run done: '+r.created_drafts.length+' draft(s) prepared. Nothing approved or logged.'
+   :r.intent==='draft'
+   ?(r.already_waiting?'A draft for '+r.gift.person+' is already waiting below.':'Draft for '+r.gift.person+' is ready below. Nothing logged yet.')
+   :r.intent==='status'?(r.nudges.length?r.nudges.length+' thank-you(s) still owed. See Next actions below.':'Nobody is owed a thank-you. All caught up.')
+   :'Gift saved.';await load();
+  if(r.intent==='draft')document.getElementById('queue').scrollIntoView({behavior:'smooth'})}
  catch(e){$('toast').textContent='';parseError(e.message+' Nothing was saved.')}
  finally{chips.forEach(c=>c.disabled=false);btn.disabled=false}}
 document.querySelectorAll('.chip').forEach(ch=>ch.onclick=()=>{const i=$('command-text');
- i.value=ch.dataset.say;i.dispatchEvent(new Event('input'));fileCommand(ch.dataset.say)});
-$('command-text').addEventListener('input',e=>{const v=e.target.value,m=v.match(PARSE_RE);
- if(m){parseClear();$('parse').innerHTML=`From <b>${esc(m[1])}</b> · gift: <b>${esc(m[2])}</b>`}
+ i.value=ch.dataset.say;i.dispatchEvent(new Event('input'));i.focus()});
+const INTENT_RE=/^(?:thank\s+(.+)|who\b.*\bthank\??|status|summary|digest|run|prepare.*|do the next steps?|recall\s+.+|find\s+.+|who gave me\s+.+|morning digest|good morning)$/i;
+$('command-text').addEventListener('input',e=>{const v=e.target.value,m=v.match(PARSE_RE),im=v.trim().match(INTENT_RE);
+ if(m){parseClear();$('parse').innerHTML=`From <b>${esc(m[1])}</b> · gift: <b>${esc(m[2].replace(/,?\s*receipt\s+\S+$/i,''))}</b>`}
+ else if(im){parseClear();const low=v.trim().toLowerCase();
+  $('parse').innerHTML=im[1]?`Draft a thank-you for <b>${esc(im[1])}</b>. Nothing logs until you approve.`
+  :/^(recall|find|who gave)/.test(low)?'Semantic recall over the register, computed locally on the Sprite. Changes nothing.'
+  :/^(morning|good morning)/.test(low)?'Your morning digest: owed, drafts waiting, first action. Sends nothing.'
+  :/^run|prepare|do the/.test(low)?'Run the agent loop: observe, plan, prepare drafts, verify. Approves nothing.'
+  :'Report who is still owed a thank-you. Changes nothing.'}
  else if(v.trim().length>2){$('command').classList.add('invalid');
   $('parse').className='parse error';
   $('parse').textContent='GiftDesk could not read that yet. Try: Maya gave me a book.'}
- else{parseClear();$('parse').textContent='Use this format: Maya gave me a book.'}});
-$('search').addEventListener('input',()=>STATE&&renderGifts());
+ else{parseClear();$('parse').textContent='Try: Maya gave me a book, receipt R-1041 · thank Maya · run · recall something to read · morning digest'}});
+let searchTimer=null;
+$('search').addEventListener('input',e=>{const q=e.target.value.trim();
+ clearTimeout(searchTimer);
+ if(q.length<2){RECALL=null;STATE&&renderGifts();return}
+ searchTimer=setTimeout(async()=>{try{const r=await api('/api/recall',{query:q,limit:10});
+   RECALL=r.results;renderGifts()}
+  catch(err){RECALL=null;renderGifts()}},220)});
 document.addEventListener('keydown',e=>{
  if(e.key==='/'&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){
   e.preventDefault();$('command-text').focus();window.scrollTo({top:0,behavior:'smooth'})}});
 $('command').onsubmit=e=>{e.preventDefault();const text=$('command-text').value;
- if(!PARSE_RE.test(text)){parseError('GiftDesk could not read that. Write who gave it first, then the gift. Example: Maya gave me a book.');return}
+ if(!PARSE_RE.test(text)&&!INTENT_RE.test(text.trim())){parseError('GiftDesk could not read that. Try: Maya gave me a book, thank Maya, or recall reading.');return}
  fileCommand(text)};
+document.addEventListener('keydown',e=>{
+ if((e.metaKey||e.ctrlKey)&&e.key==='Enter'&&e.target.id&&e.target.id.startsWith('draft-')){
+  e.preventDefault();decide(e.target.id.slice(6),true)}});
 $('add').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target);
  act(()=>api('/api/gifts',Object.fromEntries(f)),'Gift saved.');e.target.reset()};
 
@@ -576,9 +725,108 @@ if(!RM){
 function countUp(el,to){if(RM){el.textContent=to;return}const t0=performance.now(),dur=650;
  (function f(t){const k=Math.min(1,(t-t0)/dur),e=1-Math.pow(1-k,3);el.textContent=Math.round(to*e);
   if(k<1)requestAnimationFrame(f)})(t0)}
-load().catch(e=>{$('toast').textContent='Could not load GiftDesk: '+e.message});
+/* Voice capture: browser Web Speech API, free, no audio to the Sprite.
+   The transcript only fills the box; the owner still confirms. */
+(function(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition,mic=$('mic');
+ if(!SR){mic.disabled=true;mic.title='Voice capture needs a browser with speech recognition (Chrome/Edge). Typing still works.';return}
+ const rec=new SR();rec.lang='en-US';rec.interimResults=true;rec.maxAlternatives=1;
+ let listening=false;
+ rec.onresult=e=>{let text='';for(const r of e.results)text+=r[0].transcript;
+  const i=$('command-text');i.value=text.trim();
+  i.dispatchEvent(new Event('input'));
+  if(e.results[e.results.length-1].isFinal)
+   $('toast').textContent='Heard: "'+text.trim()+'". Check it, then Save gift.'};
+ rec.onerror=e=>{$('toast').textContent=e.error==='not-allowed'
+  ?'Microphone permission was denied. Typing still works.'
+  :'Voice capture stopped ('+e.error+'). Typing still works.'};
+ rec.onend=()=>{listening=false;mic.classList.remove('listening');mic.setAttribute('aria-pressed','false')};
+ mic.onclick=()=>{if(listening){rec.stop();return}
+  try{rec.start();listening=true;mic.classList.add('listening');
+   mic.setAttribute('aria-pressed','true');
+   $('toast').textContent='Listening… say: Maya gave me a book'}
+  catch(e){$('toast').textContent='Voice capture could not start. Typing still works.'}}})();
+
+/* Morning digest: computed on the Sprite, surfaced proactively once
+   each morning; optional browser notification only with permission. */
+function renderMorning(d,scroll){const box=$('morning');if(!d)return;
+ box.className='plan digest-card on';
+ box.innerHTML='<span class="label">Morning digest · '+esc(d.local_date)+'</span>'
+  +'<div class="lines"><p><b>'+esc(d.headline)+'</b></p>'
+  +d.lines.map(l=>'<p>'+esc(l)+'</p>').join('')
+  +'<p><b>First action:</b> '+esc(d.first_action)+'</p></div>'
+  +'<div class="row"><button class="btn ghost small" id="digest-copy">Copy digest</button>'
+  +('Notification' in window&&Notification.permission==='default'
+    ?'<button class="btn ghost small" id="digest-notify">Notify me each morning</button>':'')
+  +'<span class="chips-note">Computed on the Sprite. Nothing is sent anywhere.</span></div>';
+ $('digest-copy').onclick=()=>copyText(d.text,'Morning digest copied.');
+ const nb=$('digest-notify');
+ if(nb)nb.onclick=async()=>{const perm=await Notification.requestPermission();
+  if(perm==='granted'){new Notification('GiftDesk morning digest',{body:d.headline});
+   $('toast').textContent='Morning notifications on for this browser.'}
+  else $('toast').textContent='Notifications stayed off. The digest still shows here each morning.'};
+ if(scroll)box.scrollIntoView({behavior:'smooth'})}
+async function morning(){try{const d=await api('/api/morning-digest',
+   {tz_offset_minutes:-new Date().getTimezoneOffset()});
+  renderMorning(d,false);
+  const key='giftdesk-digest-'+d.local_date;
+  if(d.is_morning&&!localStorage.getItem(key)){localStorage.setItem(key,'1');
+   $('toast').textContent=d.headline+' First: '+d.first_action;
+   if('Notification' in window&&Notification.permission==='granted')
+    new Notification('GiftDesk morning digest',{body:d.headline})}}
+ catch(e){/* digest is an enhancement; the desk works without it */}}
+load().then(morning).catch(e=>{$('toast').textContent='Could not load GiftDesk: '+e.message});
 </script>
 </body></html>"""
+
+
+def share_page(share: dict | None) -> str:
+    """The giver-facing thank-you card. Capability link, noindex,
+    wordmark + signed mark + ledger proof. Honest about delivery:
+    GiftDesk recorded the note; the owner sent this link."""
+    import html as _html
+    if not share:
+        title, body = "Link not found", (
+            "<p>This thank-you link is not valid. Ask the sender to "
+            "copy a fresh one from GiftDesk.</p>")
+        proof = ""
+    else:
+        title = f"A thank-you for {share['person']}"
+        when = str(share.get("decided_at") or "")[:10]
+        body = (f"<p class='note'>{_html.escape(share['draft'])}</p>"
+                f"<p class='meta'>For the {_html.escape(share['gift'])}"
+                f"{' · ' + _html.escape(share['occasion']) if share['occasion'] else ''}"
+                f"{' · approved ' + when if when else ''}</p>")
+        proof = (f"<p class='proof'>Recorded by GiftDesk on a Fly Sprite. "
+                 f"Ledger {'hash check passed' if share['ledger_valid'] else 'hash check FAILED'}"
+                 f" · head <code>{_html.escape(share['ledger_head'][:12])}…</code>"
+                 + (f" · <a href='{_html.escape(share['issue_url'])}'>GitHub log</a>"
+                    if share.get("issue_url") else
+                    " · not logged to GitHub (demo guard or dry-run)")
+                 + "</p>")
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{_html.escape(title)} · GiftDesk</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;
+background:radial-gradient(60vw 60vw at 15% 0%,#ddd4ff,transparent 65%),
+radial-gradient(50vw 50vw at 90% 10%,#ffd3e4,transparent 65%),#f5f6fb;
+font:400 16px/1.6 -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;color:#10122b}}
+.card{{max-width:560px;width:100%;background:rgba(255,255,255,.9);border-radius:28px;
+padding:36px;box-shadow:0 30px 70px -24px rgba(90,60,200,.38)}}
+.word{{font-weight:800;font-size:26px;letter-spacing:-.05em}}
+.word span{{background:linear-gradient(92deg,#6d5cff,#d84fd8 58%,#ff7a59);
+-webkit-background-clip:text;background-clip:text;color:transparent}}
+.stamp{{display:inline-block;margin-top:18px;padding:5px 14px;border:2.5px solid #0c7a4d;
+border-radius:10px;color:#0c7a4d;font-weight:800;letter-spacing:.05em;transform:rotate(-3deg)}}
+.note{{font-size:19px;line-height:1.7;margin:22px 0 10px;white-space:pre-wrap}}
+.meta,.proof{{color:#555b7d;font-size:13.5px}}a{{color:#6d5cff;font-weight:600}}</style>
+</head><body><main class="card">
+<div class="word">Gift<span>Desk</span></div>
+<div class="stamp">THANKED ✓</div>
+{body}{proof}
+<p class="meta"><a href="/">What is GiftDesk?</a></p>
+</main></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -605,17 +853,31 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - http.server API
         if self.path == "/healthz":
             return self._json(200, {"ok": True, "service": "giftdesk",
-                                    "connector": agent.ConnectorClient().status()})
+                                    "connector": agent.ConnectorClient().status(),
+                                    "demo_guard": agent.guardrail_config()["demo_guard"]})
         if self.path == "/api/state":
             return self._json(200, {
                 "gifts": agent.annotate_gifts(agent.load_gifts()),
-                "approvals": agent.load_approvals(),
+                "approvals": agent.public_approvals(),
                 "nudges": agent.proactive_nudges(),
                 "givers": agent.giver_memory(),
                 "tones": list(agent.TONES),
+                "plan": agent.agent_plan(),
+                "digest": agent.digest(),
+                "morning_digest": agent.morning_digest(),
                 "ledger": agent.ledger_read(),
                 "stats": agent.stats(),
             })
+        if self.path.startswith("/thanks/"):
+            share = agent.get_share(self.path[len("/thanks/"):].split("?")[0])
+            body = share_page(share).encode()
+            self.send_response(200 if share else 404)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Robots-Tag", "noindex")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in ("/favicon.svg", "/og.svg"):
             og = self.path == "/og.svg"
             body = (OG_SVG if og else FAVICON_SVG).encode()
@@ -648,23 +910,44 @@ class Handler(BaseHTTPRequestHandler):
                     data.get("receipt", ""), data.get("occasion", "Holiday"),
                     client_id=self.client_id))
             if self.path == "/api/command":
-                return self._json(201, agent.add_gift_from_command(
-                    str(data.get("text", "")), client_id=self.client_id))
+                result = agent.handle_command(
+                    str(data.get("text", "")), client_id=self.client_id)
+                return self._json(201 if result["intent"] == "add" else 200,
+                                  result)
             if self.path == "/api/approvals":
                 return self._json(201, agent.request_approval(
                     str(data.get("gift_id", "")), tone=str(data.get("tone", "warm"))))
             if self.path == "/api/approvals/tone":
                 return self._json(200, agent.set_approval_tone(
                     str(data.get("approval_id", "")), str(data.get("tone", ""))))
+            if self.path == "/api/run":
+                return self._json(200, agent.agent_run(
+                    limit=data.get("limit", 3), client_id=self.client_id))
+            if self.path == "/api/recall":
+                return self._json(200, {"query": str(data.get("query", "")),
+                    "results": agent.semantic_recall(
+                        str(data.get("query", "")), data.get("limit", 5)),
+                    "mode": "local-tfidf-synonym-fuzzy", "cost": "free",
+                    "network_calls": 0})
+            if self.path == "/api/morning-digest":
+                return self._json(200, agent.morning_digest(
+                    tz_offset_minutes=data.get("tz_offset_minutes")))
             if self.path == "/api/seed":
-                return self._json(200, agent.seed_demo())
+                return self._json(200, agent.seed_demo(client_id=self.client_id))
             if self.path == "/api/approvals/edit":
                 return self._json(200, agent.edit_approval_draft(
                     str(data.get("approval_id", "")), str(data.get("draft", ""))))
             if self.path == "/api/decide":
+                token = os.environ.get("GIFTDESK_OWNER_TOKEN", "")
+                # Safe by default: only the owner token, or an explicit
+                # GIFTDESK_DEMO_GUARD=0 opt-out, allows a real log.
+                authorized = bool(token) and hmac.compare_digest(
+                    self.headers.get("X-GiftDesk-Owner", ""), token)
+                if not agent.guardrail_config()["demo_guard"]:
+                    authorized = True
                 return self._json(200, agent.decide_approval(
                     str(data.get("approval_id", "")), bool(data.get("approve")),
-                    client_id=self.client_id))
+                    client_id=self.client_id, owner_authorized=authorized))
             return self._json(404, {"error": "not found"})
         except agent.RateLimitError as exc:
             return self._json(429, {"error": str(exc),
