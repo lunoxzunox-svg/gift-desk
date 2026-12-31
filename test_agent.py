@@ -817,3 +817,41 @@ class SonarFixTest(unittest.TestCase):
         for line in src.splitlines():
             if "http://" in line:
                 self.assertIn("www.w3.org/2000/svg", line)
+
+
+class CopyRecallLedgerFixTest(unittest.TestCase):
+    def setUp(self):
+        GiftDeskTest.setUp(self)
+
+    def tearDown(self):
+        GiftDeskTest.tearDown(self)
+
+    def test_recall_no_draft_false_positives(self):
+        a = self.agent
+        a.seed_demo()
+        # Draft text ("thank you", "gift") must not match the register.
+        self.assertEqual(a.semantic_recall("gift"), [])
+        self.assertEqual(a.semantic_recall("present"), [])
+        thanked = {r["person"] for r in a.semantic_recall("thanked")}
+        self.assertNotIn("Tom", thanked)  # Tom only has a pending draft
+        self.assertEqual(a.semantic_recall("button"), [])
+
+    def test_digest_plural_greeting_and_ledger_labels(self):
+        import datetime as dt
+        a = self.agent
+        a.seed_demo()
+        night = a.morning_digest(
+            now=dt.datetime(2026, 12, 31, 23, 30,
+                            tzinfo=dt.timezone.utc))
+        self.assertEqual(night["greeting"], "Good night")
+        self.assertIn("4 thank-yous still owed, 1 draft waiting",
+                      night["headline"])
+        self.assertNotIn("(s)", night["text"])
+        self.assertNotIn("(s)", a.digest())
+        labels = {e["event_label"] for e in a.ledger_read()}
+        self.assertIn("Gift recorded", labels)
+        self.assertIn("Sample data loaded", labels)
+        seeded = [e for e in a.ledger_read()
+                  if e["event"] == "demo.seeded"]
+        self.assertTrue(all(e["target"] == "Sample register"
+                            for e in seeded))
