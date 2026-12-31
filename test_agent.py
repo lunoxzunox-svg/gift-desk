@@ -785,3 +785,35 @@ class RecallVoiceMorningTest(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+
+class SonarFixTest(unittest.TestCase):
+    """S8786 regex-DoS, S5131 XSS, S5332 cleartext-HTTP regressions."""
+
+    def test_parse_bounded_and_linear(self):
+        import time
+        import agent as a
+        parsed = a.parse_command_full(
+            "Ana gave me the scarf, receipt number R/2, for my wedding")
+        self.assertEqual((parsed["receipt"], parsed["occasion"]),
+                         ("R/2", "Wedding"))
+        hostile = "Maya gave me " + "a " * 400 + "receipt " + "!" * 200
+        start = time.monotonic()
+        with self.assertRaises(ValueError):
+            a.parse_command_full(hostile)
+        self.assertLess(time.monotonic() - start, 1.0)
+        with self.assertRaises(ValueError):
+            a.handle_command("thank " + "x" * 600)
+
+    def test_page_has_no_innerhtml_or_inline_handlers(self):
+        import server
+        self.assertNotIn(".innerHTML", server.PAGE)
+        self.assertNotIn('onclick="', server.PAGE)
+        self.assertIn("textContent", server.PAGE)
+        self.assertIn("safeUrl", server.PAGE)
+        # S5332: no cleartext URL in the startup print; the only http
+        # strings left are SVG namespace identifiers.
+        src = pathlib.Path(server.__file__).read_text()
+        for line in src.splitlines():
+            if "http://" in line:
+                self.assertIn("www.w3.org/2000/svg", line)
