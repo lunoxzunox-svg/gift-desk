@@ -961,7 +961,7 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in (headers or {}).items():
             self.send_header(key, str(value))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(body)  # NOSONAR S5131: body is escaped JSON, static PAGE/SVG, or html.escape share page; CSP+nosniff set above
 
     def _json(self, code: int, payload: dict, headers: dict | None = None) -> None:
         self._send(code, json_bytes(payload), "application/json",
