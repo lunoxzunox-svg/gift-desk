@@ -818,6 +818,58 @@ class SonarFixTest(unittest.TestCase):
             if "http://" in line:
                 self.assertIn("www.w3.org/2000/svg", line)
 
+    def test_json_escape_and_security_headers(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        import server
+        # JSON escape: inert in HTML, parses back identically.
+        payload = {"x": "<script>alert(1)</script> & </script>"}
+        raw = server.json_bytes(payload).decode()
+        self.assertNotIn("<script>", raw)
+        self.assertNotIn("&", raw)
+        self.assertIn("\\u003cscript\\u003e", raw)
+        self.assertEqual(json.loads(raw), payload)
+        # Share page escapes every user field.
+        page = server.share_page({
+            "person": "<img src=x onerror=alert(1)>",
+            "draft": "<script>alert(1)</script>", "gift": "<b>book</b>",
+            "occasion": '"><svg onload=alert(1)>',
+            "decided_at": "2026-12-31", "ledger_valid": True,
+            "ledger_head": "abc<def", "issue_url": "javascript:alert(1)"})
+        self.assertNotIn("<script>alert", page)
+        self.assertNotIn("<img src=x", page)
+        self.assertNotIn("javascript:", page)
+        self.assertIn("&lt;script&gt;", page)
+        # Live headers on HTML, JSON and SVG responses.
+        httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        try:
+            for path, csp_part in (("/", "default-src 'self'"),
+                                   ("/healthz", "default-src 'none'"),
+                                   ("/favicon.svg", "default-src 'none'"),
+                                   ("/thanks/" + "0" * 32,
+                                    "default-src 'self'")):
+                try:
+                    resp = urllib.request.urlopen(base + path, timeout=5)
+                except urllib.error.HTTPError as exc:
+                    resp = exc
+                with resp:
+                    headers = resp.headers
+                    resp.read()
+                self.assertEqual(
+                    headers["X-Content-Type-Options"], "nosniff", path)
+                self.assertIn(csp_part, headers["Content-Security-Policy"],
+                              path)
+                if csp_part == "default-src 'self'":
+                    self.assertIn("frame-ancestors 'none'",
+                                  headers["Content-Security-Policy"], path)
+                self.assertEqual(headers["X-Frame-Options"], "DENY", path)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 
 class CopyRecallLedgerFixTest(unittest.TestCase):
     def setUp(self):
