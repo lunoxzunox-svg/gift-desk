@@ -200,6 +200,8 @@ def ledger_read(limit: int = 100) -> list[dict]:
             else payload.get("person") or DESTINATION))
         row.setdefault("result", payload.get("result") or {
             "gift.added": "Tracked; nothing logged to GitHub",
+            "gift.edited": "Gift corrected; nothing logged to GitHub",
+            "gift.deleted": "Gift removed; nothing logged to GitHub",
             "approval.requested": "Queued for approval; nothing logged to GitHub",
             "approval.edited": "Draft updated; nothing logged to GitHub",
             "approval.tone": "Draft tone changed; nothing logged to GitHub",
@@ -214,6 +216,8 @@ def ledger_read(limit: int = 100) -> list[dict]:
         row.setdefault("issue_url", payload.get("issue_url") or delivery.get("issue_url"))
         row["event_label"] = {
             "gift.added": "Gift recorded",
+            "gift.edited": "Gift edited",
+            "gift.deleted": "Gift deleted",
             "approval.requested": "Draft queued",
             "approval.edited": "Draft edited",
             "approval.tone": "Draft tone changed",
@@ -291,6 +295,61 @@ def add_gift(person: str, gift: str, receipt: str = "", occasion: str = "Holiday
     ledger_append("gift.added", {"id": record["id"], "person": person, "gift": gift,
         "target": f"{person} — {gift}", "result": "Tracked; nothing logged to GitHub"})
     return record
+
+
+def edit_gift(gift_id: str, person: str, gift: str, receipt: str = "",
+              occasion: str = "Holiday") -> dict:
+    """Correct a register entry. Thanked gifts are locked so an approved
+    note/share link can never silently point at different facts."""
+    person, gift = _clean(person, "person"), _clean(gift, "gift")
+    receipt = str(receipt or "").strip()[:MAX_FIELD]
+    occasion = _clean(occasion or "Holiday", "occasion")
+    gifts = load_gifts()
+    record = next((g for g in gifts if g["id"] == gift_id), None)
+    if record is None:
+        raise ValueError("Gift not found")
+    if record["thanked"]:
+        raise ValueError("Thanked gifts are locked; the approved note already refers to them")
+    if any(g["id"] != gift_id and g["person"].lower() == person.lower()
+           and g["gift"].lower() == gift.lower() for g in gifts):
+        raise ValueError(f"Duplicate: {person} / {gift} is already tracked")
+    before = {k: record.get(k, "") for k in ("person", "gift", "receipt", "occasion")}
+    record.update(person=person, gift=gift, receipt=receipt, occasion=occasion)
+    _save(GIFTS_FILE, gifts)
+    approvals = load_approvals()
+    changed = False
+    for item in approvals:
+        if item["gift_id"] == gift_id and item["status"] == "pending":
+            item["person"] = person
+            item["draft"] = draft_thank_you(record, tone=item.get("tone", "warm"))
+            changed = True
+    if changed:
+        _save(APPROVALS_FILE, approvals)
+    ledger_append("gift.edited", {"id": gift_id, "person": person, "gift": gift,
+        "before": before, "target": f"{person} — {gift}",
+        "result": "Gift corrected; nothing logged to GitHub"})
+    return record
+
+
+def delete_gift(gift_id: str) -> dict:
+    """Remove an unthanked gift and any pending draft for it. Thanked
+    gifts stay, preserving approved-note and share-link history."""
+    gifts = load_gifts()
+    record = next((g for g in gifts if g["id"] == gift_id), None)
+    if record is None:
+        raise ValueError("Gift not found")
+    if record["thanked"]:
+        raise ValueError("Thanked gifts cannot be deleted; their approved note is part of the ledger history")
+    _save(GIFTS_FILE, [g for g in gifts if g["id"] != gift_id])
+    approvals = load_approvals()
+    kept = [a for a in approvals if not (
+        a["gift_id"] == gift_id and a["status"] == "pending")]
+    if len(kept) != len(approvals):
+        _save(APPROVALS_FILE, kept)
+    ledger_append("gift.deleted", {"id": gift_id, "person": record["person"],
+        "gift": record["gift"], "target": f"{record['person']} — {record['gift']}",
+        "result": "Gift removed; nothing logged to GitHub"})
+    return {"deleted": record, "pending_drafts_removed": len(approvals) - len(kept)}
 
 
 def _ordinal(n: int) -> str:
@@ -847,7 +906,10 @@ def morning_digest(now: _dt.datetime | None = None,
                 "Good afternoon" if 12 <= hour < 18 else
                 "Good evening" if 18 <= hour < 23 else "Good night")
     s, nudges, plan = stats(), proactive_nudges(now), agent_plan()
-    overdue = [n for n in nudges if n["urgency"] == "overdue"]
+    # A gift with a waiting draft is counted once, in the draft line;
+    # excluding it below prevents the same debt appearing twice.
+    overdue = [n for n in nudges if n["urgency"] == "overdue"
+               and n["action"] != "sign"]
     lines = []
     if s["pending_approvals"]:
         lines.append(f"{_plural(s['pending_approvals'], 'draft')} waiting for your "
@@ -856,9 +918,10 @@ def morning_digest(now: _dt.datetime | None = None,
         lines.append("Overdue: " + ", ".join(
             f"{n['person']} ({n['gift']}, {n['days_waiting']} days)"
             for n in overdue[:3]) + ".")
-    fresh = [n for n in nudges if n["urgency"] != "overdue"]
+    fresh = [n for n in nudges if n["urgency"] != "overdue"
+             and n["action"] != "sign"]
     if fresh:
-        lines.append("Also owed: " + ", ".join(
+        lines.append("Also owed (no draft yet): " + ", ".join(
             f"{n['person']} ({n['gift']})" for n in fresh[:3]) + ".")
     if not nudges and not s["pending_approvals"]:
         lines.append("Nobody is owed a thank-you. The register is clean.")

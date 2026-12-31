@@ -37,6 +37,13 @@ not the entrant's voice or face.
 - GiftDesk ranks the next actions on the page: review a waiting draft
   first, then write drafts for the oldest debts. The same ranking and
   a plain-text digest are in `/api/state` as `plan` and `digest`.
+- A gift recorded with a typo can be edited or deleted from the
+  register (a waiting draft is rewritten on edit and removed on
+  delete). Thanked gifts are locked, so an approved note never points
+  at changed facts. Search shows "X of Y shown" with a clear button,
+  the ledger can expand from the latest 8 entries to all of them, and
+  the header shows when the page last refreshed (auto-refreshing, and
+  flagging stale data instead of presenting it as current).
 - It writes a thank-you draft. You can edit the text or switch between
   four tones: warm, brief, formal, and playful.
 - If the same person gives you another gift, the register shows the
@@ -122,9 +129,10 @@ waiting. Below that, one line gives the thank-you percentage, the
 number of GitHub issues logged, the number of receipts saved, and the
 number of decisions made.
 
-The sample data has 8 gifts from 7 people. Maya appears twice. Four
-gifts are marked thanked, four are not, five receipts are saved, and
-one draft is waiting for approval. On the live demo, real visitor
+The sample data has 8 gifts from 7 people. Maya appears twice (candle
+and book, both thanked). Four gifts are marked thanked (Maya twice,
+Kenji, Leo), four are not (Rina, Sari, Aisha, Tom), five receipts are
+saved, and one draft (Tom's scarf) is waiting for approval. On the live demo, real visitor
 gifts and approvals add to these numbers, so the page may show more.
 
 | Check | Where to see it |
@@ -143,7 +151,7 @@ gifts and approvals add to these numbers, so the page may show more.
 python3 server.py            # page and API on http://0.0.0.0:8080
 ./run.sh                     # supervised: restart on crash, backoff 2s-60s
 python3 agent.py             # short demo in the terminal
-python3 -m unittest -v       # 44 tests
+python3 -m unittest -v       # 48 tests
 ```
 
 On the Sprite, run `./run.sh` instead of bare `python3 server.py` so a
@@ -187,6 +195,8 @@ See `.env.example`. Do not put an API key or token in these variables.
 | `GET /` | The GiftDesk page |
 | `GET /api/state` | Gifts, drafts, reminders, ranked next actions (`plan`), text `digest`, giver history, ledger, stats |
 | `POST /api/gifts` | Save a gift: `person`, `gift`, optional `receipt`, `occasion` |
+| `POST /api/gifts/edit` | Correct an unthanked gift (waiting draft is rewritten); thanked gifts are locked |
+| `POST /api/gifts/delete` | Delete an unthanked gift and its waiting draft; thanked gifts are kept |
 | `POST /api/command` | One box, six intents: record ("Maya gave me a book, receipt R-1041"), draft ("thank Maya"), report ("who do I still need to thank?"), run the agent loop ("run"), recall ("recall something to read"), morning digest ("morning digest") |
 | `POST /api/approvals` | Create a thank-you draft, with an optional `tone` |
 | `POST /api/approvals/edit` | Change the text of a draft that is still waiting |
@@ -197,7 +207,7 @@ See `.env.example`. Do not put an API key or token in these variables.
 | `POST /api/recall` | Local semantic recall: `query`, optional `limit`; ranked results with match reasons; read-only, no network |
 | `POST /api/morning-digest` | Proactive digest; optional `tz_offset_minutes` for local greeting/date |
 | `GET /thanks/<token>` | Shareable approved thank-you card with ledger proof (noindex) |
-| `GET /favicon.svg`, `GET /og.svg` | Signed-gift mark and share card |
+| `GET /favicon.svg`, `GET /og.svg`, `GET /og.png` | Signed-gift mark and share card (PNG 1200×630 for social previews) |
 | `GET /healthz` | Health check and connector mode |
 
 Adding gifts and approving drafts are rate-limited per client. Going
@@ -221,6 +231,3 @@ Retry-After header. The request is not saved or sent.
   create no GitHub issues. Only the owner token (or an explicit
   `GIFTDESK_DEMO_GUARD=0`) allows real logging, still capped at 20
   issues per day.
-
-
-<!-- SonarCloud re-check -->

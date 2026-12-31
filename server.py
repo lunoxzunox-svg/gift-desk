@@ -5,6 +5,8 @@ Routes:
   GET  /                 dashboard (full English; see DESIGN.md)
   GET  /api/state        gifts, approvals, ledger, stats, connector status
   POST /api/gifts        {person, gift, receipt?, occasion?}
+  POST /api/gifts/edit   {gift_id, person, gift, receipt?, occasion?}
+  POST /api/gifts/delete {gift_id}  unthanked gifts only
   POST /api/command      {text} six intents: record/thank/report/run/recall/digest
   POST /api/approvals    {gift_id, tone?}     queue a thank-you draft
   POST /api/approvals/edit {approval_id, draft}  edit a pending draft
@@ -15,7 +17,7 @@ Routes:
   POST /api/recall       {query, limit?}      local semantic recall (read-only)
   POST /api/morning-digest {tz_offset_minutes?} proactive morning digest
   GET  /thanks/<token>   shareable approved thank-you (capability link)
-  GET  /favicon.svg, /og.svg  signed-gift mark and share card
+  GET  /favicon.svg, /og.svg, /og.png  mark and share cards (PNG for social)
   GET  /healthz          health check and connector mode
 
 Demo guard is on by default: visitor approvals are recorded and log
@@ -84,6 +86,276 @@ OG_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 630'>"  # N
  "<g transform='rotate(-4 880 480)'><rect x='740' y='440' width='300' height='84' rx='14' fill='none' stroke='#0c7a4d' stroke-width='5'/>"
  "<text x='890' y='497' text-anchor='middle' font-family='Arial,Helvetica,sans-serif' font-size='40' font-weight='800' fill='#0c7a4d'>LOGGED ✓</text></g></svg>")
 
+# Social platforms (X/Facebook) do not render SVG og:images, so the
+# share card is also served as a real 1200x630 PNG (pre-rendered,
+# embedded so the Sprite still needs only the standard library).
+import base64 as _base64
+_OG_PNG = _base64.b64decode(
+"""iVBORw0KGgoAAAANSUhEUgAABLAAAAJ2CAMAAAB4notuAAABgFBMVEX////+/P7+/P3+/Pz9/P78
+/P749/rn5+z43PH23Nb23NXc3OX229n229j229f229b129nb2+T02d/02d702d312tz02tz02dz1
+2tv12tr12tnz2Pfz2OLz2OHz2d/z2ODz2N/Y2eL31vDy1+Xy1+Ty1uXz1+Ly1+Py1+Lx1ujx1ufx
+1ubd1vXc1vbc1vXb1vba1vbZ1vfZ1vbP19rx1enx1ejw1evw1erw1enw1Ozw1Ovu1ffs1PDt1O/v
+1O7v1O3v1Ozq1Pnq1PHp1PHr1PDq1PDo1Pnn1PLo1PHn1PHl1fLm1PLl1PLk1fPk1fLi1fTj1fPi
+1fPh1fTg1fTf1fXf1fTe1fXd1fXP1Nv00/Lv0+/v0+7u0+/s0+7Nx9i2rMbrdJHvaovrZJjoYKPj
+XbCLoqZzh5R3epAMek1rbZRjX6FVW33gV73hWbfcVMjaUdDQUNnVT9jCUd/JUN25VuS6UuKtVOey
+U+WpVOijVeubVu2TV/F4WvqBWfV5UNQQEitmfkm6AAA36ElEQVR42u3d+bvbxnnocR0dYnBu2d6r
+081NThczqd3Ndq+umi5xN6et0jZq00W1KMsCIlsAhAeJJVvHjqQTPfrXLwFimRnMYCEJEiS/7w+J
+RIBDgDY+nnk58861m/8vjf/bEH/aEO+r8YEc77333j1bfNwQd/P4H0P8d0P8V0P8+D/t8R8N8W/G
++Pdl/GsRd+rxo4b4oRL/osQ/N8Q/NMQPlvFPpvjHhvjrhvibhvi0IT4p40ERf6vG35nj78v4KyW+
+n8efa/EX5vhLLf4sj+8t44/0+GNz/Ikx3snju3r8viX+wBJ/uIh3f7sWv2OJ37PE22+//bvL+FU5
+fs0Sv26Ot9566zeV+I1l/JYlvmWOb3/7hil++Vcs8b/N8X/+lzl+aRHXAAuwAAuwAAuwAAuwAAuw
+AAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuw
+AAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuw
+AAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuw
+AAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuw
+AAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuw
+AAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuw
+AAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAAuwAKsC
+y9lUTIjNxsk+xHXCGqcjioMAy9loIAxgEWMFK4u9BsvZdCAMYBGjBstg1r6A5TiABViAdXRg6WTt
+B1iOA1iABVhHCZZK1j6A5TiABViAdbRgyWTtAVgOYAEWYB01WKd7BJYDWIAFWEcO1um+gOU4gAVY
+gHX0YBVkjRwsB7AAC7AAqxRr3GA5gAVYgAVYlVijBssBLMACLMCSxBozWA5gARZgAZYs1ojBcgAL
+sAALsBSxAIsALAKw1gbLASzAAizAUmO0YDmABViABVh6jBQsB7AAC7AAq7NYgEUAFmABViewHMAC
+LMACrO5iARYBWIAFWF3AcgALsAALsHqIBVgEYAEWYHUAywEswAIswOojFmARgAVYgAVYgAVYgHVA
+YDmABViABVi9xAIsArAAC7AAC7AAC7AAC7AAC7AAC7AIwAIswLKB5QAWYAEWYPUTC7AIwAIswAIs
+wAIswAIswAIswAIswCIAC7AAC7AAC7AAC7AAC7AAC7AAiwAswAIswAIswAIswAIswAIswAIsArAA
+C7AAC7AAC7AAC7AAC7AAC7AIwAIswFo/XitxpcUrKV6W8SKPb9L4eRlfV/FVFtAEWIAFWBsD67Ue
+m/UqjefwBFiABVjrg/X69Ta8SgOhAAuwAGsdsH7xi+15hVmABViAtQ5Y2/bq+TOUAizAAqwVudq6
+V4vAKcACLMDaF68QC7AAC7BW4Wo3Xj179iVUARZgAda+ePUlYgEWYAHW3niFWIAFWIC1P14hFmAB
+FmDtj1eIBViABVj74xViARZgAdb+ePX0KWABFmAB1mjnX2leARZgARZg7Y1XiAVYgAVY++MVYgEW
+YAHWuNY7X2vwCrAAC7AAa1ReXbtm9+roxQIswAKskXmVi2X06osvAAuwAAuw7GBt36tMLItXgAVY
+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
+YAEWYAEWYBGARQAWYAEWYAEWYAEWYAEWYAEWAViABViABViABViABViABViABVgEYAEWYAEWYAEW
+YAEWYAEWYAEWYBGABViABViABViABViABViABViARQAWYAEWYAEWYAEWYAEWYAEWYAEWAViABViA
+BViABViABViABViABVgEYAEWYAEWYAEWYAEWYAEWYAEWYBGABViABViABViABViABVgEYAEWYAEW
+YAEWYAEWYAEWYBGARQAWYAEWYAEWYAEWYAEWYAEWAVgEYAEWYAEWYAEWYAEWYAEWYBGABViABViA
+BViABViABViABViARQAWYAEWYAEWYAEWYAEWYAEWYAEWAViABViABViABViABViABViABVgEYAEW
+YAEWYAEWYAEWYAEWYAEWYBGABViABViABViABViABViABViARQAWYAEWYAEWYAEWYAEWYAEWYAEW
+AViABViABViABViABViARQAWYAEWYAEWYAEWYAEWYAEWAVgEYAEWYAEWYAEWYAEWYAEWYBGARQAW
+YAEWYAEWYAEWYAEWYAEWAViABViABViABViABViABViABVgEYAEWYAEWYAEWYAEWYAEWYAHW0YI1
+j5I3i0girwtsrh8m2fnZe5Io8F3ASuP+T/P4WR7fAyzAAqxNgzUv9Vn447c8p14knV1FfHRoARZg
+AdYuwPJUeoKmp9Q3apVbNwMswAIswBoWLKHDM7ePBRu4WoQLWIAFWIDVPYQXRImcX8oSTM1gBbWe
+UseuWOf3ARZgARZgaTENrP2fJPCE9cGrv8tZyavmsaQ9flGL12VcXV299G/evAAswAKsQwJrHrVo
+skDL7QqW+cRp2ye4mwerhOuVd9cBLMACrEMASwTJmy5hNqt+njF57rR9xqojwi5gZWj5NwVgARZg
+7TlYInjTPRJvVbD8tqb9gcFKx4f+BWABFmDtM1j+m16RrDgkbO1gvRFbAOvq6uVtwAIswNpXsGZJ
+P68MmfFuSXfvzUAjwp5gLci6ACzAAqy9BCt40zdE+1gvNj2eUc8RYVwd8TYL1tWVJwALsABr78AS
+SW+vog4TR2fdfktslFBudONgXb36CLAAC7D2DCy3v1dvpu2jPb/TdPhsFBgGQTpR1dAt8wcF6+rq
+JmABFmDtFViz/lxZEk3nSePPiNn6aENbZW5eeKG+ZjoZGKwrD7AAC7D2CKzzFbyyTj1oLS9T/y0y
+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
+PRlZwBJgAZZijTuKRkYAljohFLAA6zDBen+PwfK11S27a2T3YE0NI0LAAqxhvAKslSLaxJ7K0c53
+it4IWPraQcACLMAaF1he0lSEfZuN7B4sd4jf+AALsABrrXClAsbZbKrZrhoZF1giGmPKHbAA69jB
+WvQj/JlwJtk07RX7RhtpZDRgCXHizKJRZrAAC7A2D9b7ewaWeXv3rTcyGrACfS96wAKsob0CrK7W
+KMtnArG7RsYGVjhGrwALsI4brIkz84Mon47u7rSRsYDlZ3PZvckJYAHWUYD1/t5OazjqONmHgKX9
+B+tXAIsALAKwVgXrfcACLMACrO5eARYBWIAFWN3Aeh+wAAuwAKuzV4BFABZgAVZHsN4HLMACLMDq
+6tXOwXofsAALsABLi18eLVgfABZgARZgKXEDsAjAIgBrfbA+ACzAAizAkr0aNVgfABZgARZgSV6N
+G6wPAAuwAAuwKq9GDtYHgAVYgAVYpVdjB+sDwAIswAKswqvRgzUgWQgDWMS+gHXjxr6A9QFgARZg
+HTlYN/YIrA8AC7AA66jBurFXYA1EFsIAFrEPYN24sW9gffAeYAEWYB0lWDdu7CNY770HWIAFWEcH
+1o0b+wrWvXv3AAuwAOuIwLpRj70CKwvAAizAOniwvvXtb9+4cRBg1eLjhribx/8Y4r8b4r8a4sf/
+aY//aIh/M8a/L+Nfi7hTjx81xA+V+Bcl/rkh/qEhfrCMfzLFPzbEXzfE3zTEpw3xSRkPivhbNf7O
+HH9fxl8p8f08/lyLvzDHX2rxZ3l8bxl/pMcfm+NPjPFOHt/V4/ct8QeW+MNFvPvbtfgdS/yeJd5+
+++3fXcavyvFrlvh1c7z11lu/qcRvLOO3LPEtcwAWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEW
+YAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEW
+YAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEW
+YAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEW
+YAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEW
+YAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEW
+YAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEW
+YAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYAEWYA0O1v8HdGeLBfMsza0AAAAASUVORK5C
+YII=""")
+
+def og_png() -> bytes:
+    return _OG_PNG
+
+
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -93,11 +365,14 @@ PAGE = r"""<!doctype html>
 <meta property="og:title" content="GiftDesk: approve each thank-you before it is logged">
 <meta property="og:description" content="GiftDesk runs on a Fly Sprite. It records gifts, writes thank-you drafts, and logs to GitHub only after you approve.">
 <meta property="og:url" content="https://gift-desk-catce.sprites.app/">
-<meta property="og:image" content="https://gift-desk-catce.sprites.app/og.svg">
+<meta property="og:image" content="https://gift-desk-catce.sprites.app/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="GiftDesk: approve each thank-you before it is logged">
 <meta name="twitter:description" content="A personal agent on a Fly Sprite. Nothing is logged to GitHub without your approval.">
-<meta name="twitter:image" content="https://gift-desk-catce.sprites.app/og.svg">
+<meta name="twitter:image" content="https://gift-desk-catce.sprites.app/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -284,6 +559,11 @@ kbd{font:600 11px var(--mono);border:1px solid var(--line2);border-bottom-width:
  padding:13px 18px;font-size:14px;margin-bottom:12px;box-shadow:0 6px 18px rgba(60,50,160,.07);transition:border-color var(--t-fast)}
 .search::placeholder{color:var(--faint)}
 .search:focus{outline:none;border-color:var(--indigo)}
+.search-meta{display:none;align-items:center;gap:10px;margin:-2px 0 12px;font-size:13px;color:var(--muted)}
+.search-meta.on{display:flex}
+.gift .act{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.ledger-more{margin-top:14px;display:flex;gap:10px;align-items:center}
+.status .stale{color:var(--amber);font-weight:700}
 .gift{display:grid;grid-template-columns:50px minmax(0,1fr) auto;gap:16px;align-items:center;
  padding:17px;border:1px solid rgba(255,255,255,.95);border-radius:22px;background:var(--card);
  backdrop-filter:blur(12px);margin-bottom:12px;box-shadow:0 10px 26px -14px rgba(60,50,160,.25);
@@ -425,7 +705,7 @@ h1 .grad{background-size:180% 100%;animation:shine 7s ease-in-out infinite alter
   <a href="#how">How it works</a>
   <a href="https://github.com/lunoxzunox-svg/gift-desk" target="_blank" rel="noopener">Code</a>
  </nav>
- <p class="status" role="status"><span class="dot" id="dot"></span><span id="mode">checking connector...</span></p>
+ <p class="status" role="status"><span class="dot" id="dot"></span><span id="mode">checking connector...</span><span id="updated"></span></p>
 </div></header>
 
 <main>
@@ -486,6 +766,7 @@ h1 .grad{background-size:180% 100%;animation:shine 7s ease-in-out infinite alter
    <div class="sec-head"><h2 id="gifts-h">Register</h2><span class="count" id="gifts-count"></span></div>
    <p class="sec-note">Gifts you have recorded. The tag on each gift shows whether you have approved a thank-you.</p>
    <input class="search" id="search" type="search" placeholder="Search or recall: reading, warm clothing, overdue…" aria-label="Search gifts by meaning">
+   <p class="search-meta" id="search-meta"><span id="search-count" role="status"></span><button type="button" class="btn ghost small" id="search-clear">Clear search</button></p>
    <div id="gifts"></div>
    <div class="addbox">
     <h3>Add a gift</h3>
@@ -510,6 +791,7 @@ h1 .grad{background-size:180% 100%;animation:shine 7s ease-in-out infinite alter
   <div class="sec-head"><h2 id="ledger-h">Ledger</h2><span class="chain" id="ledger-valid">checking hashes...</span></div>
   <p class="sec-note">Each entry includes a SHA-256 hash of the entry before it. If an old entry changes, the hash check fails.</p>
   <div class="table-wrap" id="ledger-table"></div>
+  <p class="ledger-more"><button type="button" class="btn ghost small" id="ledger-toggle">Show all entries</button><span class="count" id="ledger-count"></span></p>
  </section>
 
  <section class="ledger-sec reveal" id="how" aria-labelledby="how-h">
@@ -540,7 +822,7 @@ const h=(tag,cls,text)=>{const el=document.createElement(tag);
 const mkBtn=(cls,text,fn)=>{const b=h('button',cls,text);b.type='button';
  b.addEventListener('click',fn);return b};
 const safeUrl=u=>typeof u==='string'&&u.startsWith('https://github.com/')?u:null;
-let STATE=null,RECALL=null;
+let STATE=null,RECALL=null,LEDGER_ALL=false,LAST_LOAD=0;
 async function copyText(t,msg){try{await navigator.clipboard.writeText(t)}
  catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);
   ta.select();document.execCommand('copy');ta.remove()}
@@ -556,6 +838,10 @@ function renderGifts(){
  const list=RECALL?RECALL.map(r=>({...s.gifts.find(g=>g.id===r.id),recall_why:r.why,recall_score:r.score})).filter(g=>g.id)
   :s.gifts.filter(g=>!q||(g.person+' '+g.gift).toLowerCase().includes(q));
  box.replaceChildren();
+ const sm=$('search-meta'),active=!!(q||RECALL);
+ sm.className='search-meta'+(active?' on':'');
+ $('search-count').textContent=active?list.length+' of '+s.gifts.length+' gifts shown':'';
+ $('gifts-count').textContent=active?list.length+' of '+s.gifts.length+' shown':s.stats.gifts+' recorded';
  if(!list.length){const e=h('div','empty');
   e.append(h('b',null,q?'No gifts match that search.':'No gifts recorded yet.'),
    h('span',null,q?'Try a different name or gift.':'Add the first gift with the box above.'));
@@ -577,9 +863,11 @@ function renderGifts(){
    if(ap)act.append(mkBtn('btn ghost small','Copy note',()=>copyText(ap.draft,'Note copied.')))}
   else if(pending.has(g.id)){const b=mkBtn('btn ghost small','Draft ready',()=>{});b.disabled=true;act.append(b)}
   else act.append(mkBtn('btn small','Write draft',()=>queue(g.id)));
+  if(!g.thanked){act.append(mkBtn('btn ghost small','Edit',()=>editGift(g)),
+   mkBtn('btn ghost small','Delete',()=>deleteGift(g)))}
   card.append(av,who,act);box.append(card)});
 }
-async function load(){const s=STATE=await api('/api/state'),c=s.stats.connector,im=s.stats.impact||{};
+async function load(){const s=STATE=await api('/api/state'),c=s.stats.connector,im=s.stats.impact||{};LAST_LOAD=Date.now();markFresh();
  $('mode').textContent=c.connector+' connector · '+c.mode+' · credential on Sprite: no';
  const gn=$('guard-note');
  if(gn)gn.textContent=(s.stats.guardrails&&s.stats.guardrails.demo_guard)
@@ -675,7 +963,10 @@ async function load(){const s=STATE=await api('/api/state'),c=s.stats.connector,
  for(const e of s.ledger){const last=collapsed[collapsed.length-1];
   if(last&&last.event===e.event&&last.target===e.target&&last.result===e.result){last.n=(last.n||1)+1;last.at_readable=e.at_readable;last.hash=e.hash}
   else collapsed.push({...e,n:1})}
- const rows=collapsed.slice(-8).reverse(),lbox=$('ledger-table');
+ const rows=(LEDGER_ALL?collapsed:collapsed.slice(-8)).slice().reverse(),lbox=$('ledger-table');
+ $('ledger-count').textContent='Showing '+rows.length+' of '+collapsed.length+' entries ('+s.ledger.length+' ledger rows)';
+ $('ledger-toggle').textContent=LEDGER_ALL?'Show latest 8':'Show all entries';
+ $('ledger-toggle').disabled=collapsed.length<=8;
  lbox.replaceChildren();
  if(!rows.length){const e=h('div','empty');
   e.append(h('b',null,'No entries yet.'),
@@ -883,6 +1174,23 @@ async function morning(){try{const d=await api('/api/morning-digest',
    if('Notification' in window&&Notification.permission==='granted')
     new Notification('GiftDesk morning digest',{body:d.headline})}}
  catch(e){/* digest is an enhancement; the desk works without it */}}
+window.editGift=g=>{const person=prompt('From whom',g.person);if(person==null)return;
+ const gift=prompt('Gift',g.gift);if(gift==null)return;
+ const receipt=prompt('Receipt number (optional)',g.receipt||'');if(receipt==null)return;
+ act(()=>api('/api/gifts/edit',{gift_id:g.id,person,gift,receipt,occasion:g.occasion}),
+  'Gift corrected. Any waiting draft was rewritten.')};
+window.deleteGift=g=>{if(!confirm('Delete '+g.person+': '+g.gift+'? A waiting draft for it will also be removed.'))
+ return;act(()=>api('/api/gifts/delete',{gift_id:g.id}),'Gift deleted.')};
+$('search-clear').addEventListener('click',()=>{$('search').value='';RECALL=null;renderGifts();$('search').focus()});
+$('ledger-toggle').addEventListener('click',()=>{LEDGER_ALL=!LEDGER_ALL;load()});
+function markFresh(){const el=$('updated');if(!LAST_LOAD){el.textContent='';return}
+ const age=Math.round((Date.now()-LAST_LOAD)/1000),stale=age>90;
+ el.className=stale?'stale':'';
+ el.textContent=' · '+(stale?'stale, refreshing…':'updated '+new Date(LAST_LOAD).toLocaleTimeString())}
+setInterval(()=>{markFresh();if(Date.now()-LAST_LOAD>60000&&!document.hidden)
+ load().catch(()=>markFresh())},15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&Date.now()-LAST_LOAD>30000)
+ load().catch(()=>markFresh())});
 load().then(morning).catch(e=>{$('toast').textContent='Could not load GiftDesk: '+e.message});
 </script>
 </body></html>"""
@@ -944,6 +1252,34 @@ border-radius:10px;color:#0c7a4d;font-weight:800;letter-spacing:.05em;transform:
     return page
 
 
+def not_found_page(path: str = "") -> str:
+    """Branded 404 for browsers; /api/* keeps JSON errors."""
+    import html as _html
+    shown = _html.escape(path[:120])
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>Page not found · GiftDesk</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;
+background:radial-gradient(60vw 60vw at 15% 0%,#ddd4ff,transparent 65%),
+radial-gradient(50vw 50vw at 90% 10%,#ffd3e4,transparent 65%),#f5f6fb;
+font:400 16px/1.6 -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;color:#10122b}}
+.card{{max-width:560px;width:100%;background:rgba(255,255,255,.92);border-radius:28px;
+padding:36px;box-shadow:0 30px 70px -24px rgba(90,60,200,.38)}}
+.word{{font-weight:800;font-size:26px;letter-spacing:-.05em}}
+.word span{{background:linear-gradient(92deg,#6d5cff,#d84fd8 58%,#ff7a59);
+-webkit-background-clip:text;background-clip:text;color:transparent}}
+h1{{font-size:34px;line-height:1.15;margin:22px 0 10px}}p{{color:#555b7d}}
+code{{background:#f0f1fa;padding:2px 7px;border-radius:7px;word-break:break-all}}
+a.btn{{display:inline-block;margin-top:16px;background:#10122b;color:#fff;
+text-decoration:none;font-weight:700;padding:12px 22px;border-radius:999px}}</style>
+</head><body><main class="card"><div class="word">Gift<span>Desk</span></div>
+<h1>That page is not on the desk.</h1>
+<p>Nothing lives at <code>{shown}</code>. The register, drafts and ledger
+are all on the home page.</p>
+<a class="btn" href="/">Back to GiftDesk</a></main></body></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def _security_headers(self, csp: str) -> None:
         self.send_header("Content-Security-Policy", csp)
@@ -1002,6 +1338,10 @@ class Handler(BaseHTTPRequestHandler):
                        "text/html; charset=utf-8",
                        headers={"X-Robots-Tag": "noindex"})
             return
+        if self.path == "/og.png":
+            self._send(200, og_png(), "image/png", csp=CSP_STRICT,
+                       headers={"Cache-Control": "public, max-age=86400"})
+            return
         if self.path in ("/favicon.svg", "/og.svg"):
             og = self.path == "/og.svg"
             self._send(200, (OG_SVG if og else FAVICON_SVG).encode(),
@@ -1011,7 +1351,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html"):
             self._send(200, PAGE.encode(), "text/html; charset=utf-8")
             return
-        return self._json(404, {"error": "not found"})
+        if self.path.startswith("/api/"):
+            return self._json(404, {"error": "not found"})
+        self._send(404, not_found_page(self.path).encode(),
+                   "text/html; charset=utf-8",
+                   headers={"X-Robots-Tag": "noindex"})
+        return
 
     def do_POST(self):  # noqa: N802
         try:
@@ -1024,6 +1369,14 @@ class Handler(BaseHTTPRequestHandler):
                     data.get("person", ""), data.get("gift", ""),
                     data.get("receipt", ""), data.get("occasion", "Holiday"),
                     client_id=self.client_id))
+            if self.path == "/api/gifts/edit":
+                return self._json(200, agent.edit_gift(
+                    str(data.get("gift_id", "")), data.get("person", ""),
+                    data.get("gift", ""), data.get("receipt", ""),
+                    data.get("occasion", "Holiday")))
+            if self.path == "/api/gifts/delete":
+                return self._json(200, agent.delete_gift(
+                    str(data.get("gift_id", ""))))
             if self.path == "/api/command":
                 result = agent.handle_command(
                     str(data.get("text", "")), client_id=self.client_id)

@@ -907,3 +907,90 @@ class CopyRecallLedgerFixTest(unittest.TestCase):
                   if e["event"] == "demo.seeded"]
         self.assertTrue(all(e["target"] == "Sample register"
                             for e in seeded))
+
+
+class GiftDeskFixesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["GIFTDESK_DATA"] = self.tmp.name
+        os.environ.pop("SPRITES_CONNECTOR_GATEWAY_URL", None)
+        import agent
+        self.agent = importlib.reload(agent)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_edit_and_delete_gift_locked_when_thanked(self):
+        a = self.agent
+        rec = a.add_gift("Maya", "bok", "R-1")
+        item = a.request_approval(rec["id"])
+        edited = a.edit_gift(rec["id"], "Maya", "book", "R-2")
+        self.assertEqual(edited["gift"], "book")
+        pending = a.load_approvals()[0]
+        self.assertIn("book", pending["draft"])  # draft rewritten
+        self.assertTrue(a.ledger_verify())
+        out = a.delete_gift(rec["id"])
+        self.assertEqual(out["pending_drafts_removed"], 1)
+        self.assertEqual(a.load_gifts(), [])
+        self.assertEqual(a.load_approvals(), [])
+        rec2 = a.add_gift("Sam", "scarf")
+        item2 = a.request_approval(rec2["id"])
+        a.decide_approval(item2["id"], approve=True)
+        with self.assertRaises(ValueError):
+            a.edit_gift(rec2["id"], "Sam", "hat")
+        with self.assertRaises(ValueError):
+            a.delete_gift(rec2["id"])
+
+    def test_morning_digest_no_double_count_pending(self):
+        a = self.agent
+        a.seed_demo()  # Tom has the waiting draft
+        d = a.morning_digest()
+        self.assertIn("1 draft waiting", d["text"])
+        body = "\n".join(d["lines"])
+        self.assertNotIn("Tom", body)  # counted once, in draft line only
+
+    def test_http_og_png_404_and_gift_edit_delete(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        import server
+        importlib.reload(server)
+        httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/og.png") as r:
+                self.assertEqual(r.headers.get_content_type(), "image/png")
+                self.assertTrue(r.read().startswith(b"\x89PNG"))
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as r:
+                page = r.read().decode()
+            self.assertIn("/og.png", page)
+            self.assertIn("search-clear", page)
+            self.assertIn("ledger-toggle", page)
+            self.assertIn("Show all entries", page)
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/nope")
+                self.fail("404 expected")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 404)
+                self.assertIn("not on the desk", e.read().decode())
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/nope")
+                self.fail("404 expected")
+            except urllib.error.HTTPError as e:
+                self.assertIn("application/json", e.headers["Content-Type"])
+            rec = self.agent.add_gift("Maya", "bok")
+            for path, payload in (
+                    ("/api/gifts/edit", {"gift_id": rec["id"], "person": "Maya",
+                                         "gift": "book"}),
+                    ("/api/gifts/delete", {"gift_id": rec["id"]})):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=json.dumps(payload).encode(),
+                    headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req) as r:
+                    self.assertEqual(r.status, 200)
+            self.assertEqual(self.agent.load_gifts(), [])
+        finally:
+            httpd.shutdown()
