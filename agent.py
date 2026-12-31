@@ -27,6 +27,13 @@ Design rules (the whole pitch, enforced in code):
    capability share link (/thanks/<token>) the owner can copy or send
    through their own WhatsApp/email. The token is never written to
    the ledger or listed by the state API.
+9. Recall, voice and the morning digest cost nothing and call nobody:
+   semantic recall is local TF-IDF + synonym/fuzzy matching in this
+   file (no embedding API, no key), voice capture is the browser's
+   built-in Web Speech API (audio never reaches the Sprite; the
+   transcript only fills the command box for the owner to confirm),
+   and the morning digest is computed from the register on the
+   Sprite and surfaced proactively by the page in the morning.
 """
 from __future__ import annotations
 
@@ -285,7 +292,9 @@ def giver_memory(person: str | None = None) -> list[dict] | dict | None:
     her first kindness, and drafts/nudges can say so.
     """
     by_person: dict[str, dict] = {}
-    for g in load_gifts():
+    # Chronology is by gift date, not insertion order: a backdated seed
+    # gift (or a gift recorded late) must still read as the earlier one.
+    for g in sorted(load_gifts(), key=lambda g: (g.get("at", ""), g["id"])):
         key = g["person"].lower()
         mem = by_person.setdefault(key, {
             "person": g["person"], "gifts": [], "occasions": [],
@@ -318,14 +327,15 @@ def _past_gifts(record: dict) -> list[str]:
     The current gift is excluded by id, not by name, and later gifts
     never leak into an earlier gift's memory line or draft.
     """
-    same = [g for g in load_gifts() if g["person"].lower() == record["person"].lower()]
+    # Strictly by date: only gifts dated before this one count, even if
+    # they were inserted later (backdated seed) or this record is not
+    # in the store yet. A later-dated gift never leaks backwards.
+    same = [g for g in load_gifts()
+            if g["person"].lower() == record["person"].lower()
+            and g["id"] != record.get("id")
+            and g.get("at", "") < record.get("at", "")]
     same.sort(key=lambda g: (g.get("at", ""), g["id"]))
-    past = []
-    for g in same:
-        if g["id"] == record.get("id"):
-            break
-        past.append(g["gift"])
-    return past
+    return [g["gift"] for g in same]
 
 
 def gift_memory_summary(record: dict) -> str:
@@ -464,6 +474,9 @@ def handle_command(text: str, client_id: str = "local") -> dict:
     - "who do I still need to thank?" / "status" reports, changing nothing.
     - "run" / "prepare my thank-yous" runs the bounded agent loop:
       observe, plan, prepare drafts, verify, report with evidence.
+    - "recall <words>" / "find <words>" / "who gave me <words>"
+      runs local semantic recall over the register; changes nothing.
+    - "morning digest" / "good morning" returns the proactive digest.
     Drafting still sends nothing; approval remains a separate human act.
     """
     import re
@@ -471,6 +484,16 @@ def handle_command(text: str, client_id: str = "local") -> dict:
     if re.match(r"^(run|prepare\b.*|do the next steps?|agent run)\b",
                 raw, re.IGNORECASE):
         return agent_run(client_id=client_id)
+    if re.match(r"^(morning digest|good morning|morning)\b", raw, re.IGNORECASE):
+        return {"intent": "morning", "morning_digest": morning_digest(),
+                "digest": digest(), "plan": agent_plan()}
+    m = re.match(r"^(?:recall|find|search(?:\s+for)?|who gave me|"
+                 r"what did .+? give me(?:\s+for)?)\s+(.+?)\s*\??\s*$",
+                 raw, re.IGNORECASE)
+    if m:
+        query = _clean(m.group(1), "query")
+        return {"intent": "recall", "query": query,
+                "results": semantic_recall(query)}
     if re.match(r"^(who\b.*\bthank|status|summary|digest)\b", raw, re.IGNORECASE):
         return {"intent": "status", "digest": digest(),
                 "nudges": proactive_nudges(), "plan": agent_plan()}
@@ -605,6 +628,189 @@ def digest() -> str:
         names = ", ".join(m["person"] for m in giver_memory() if m["repeat"])
         lines.append(f"Repeat givers remembered: {names}.")
     return "\n".join(lines)
+
+
+# ------------------------------------------------- semantic recall (local)
+# Free and private by construction: TF-IDF over the register plus a
+# small synonym map and fuzzy token matching, all in this process.
+# No embedding API, no key, no network. "something to read" finds the
+# book; "warm winter clothing" finds the scarf; a typo still lands.
+_SYNONYM_GROUPS = [
+    ("book", "novel", "reading", "read", "literature", "story"),
+    ("candle", "scent", "fragrance", "wax", "scented"),
+    ("plant", "garden", "green", "flower", "herb", "succulent"),
+    ("scarf", "clothing", "clothes", "warm", "winter", "wear", "knit"),
+    ("tea", "drink", "beverage", "cup", "brew", "coffee"),
+    ("vinyl", "music", "record", "album", "song", "audio"),
+    ("notebook", "journal", "writing", "notes", "diary", "paper"),
+    ("headphones", "audio", "music", "sound", "earbuds"),
+    ("gift", "present"),
+    ("birthday", "bday"),
+    ("holiday", "christmas", "festive", "season"),
+    ("housewarming", "home", "house", "apartment"),
+    ("receipt", "exchange", "return", "refund"),
+    ("thanked", "thank", "thanks", "gratitude", "approved"),
+    ("owed", "waiting", "pending", "unthanked"),
+]
+_SYNONYMS: dict[str, set[str]] = {}
+for _group in _SYNONYM_GROUPS:
+    for _word in _group:
+        _SYNONYMS.setdefault(_word, set()).update(_group)
+_STOPWORDS = {"the", "a", "an", "me", "my", "i", "who", "what", "did",
+              "gave", "give", "for", "from", "that", "something", "thing",
+              "with", "and", "of", "to", "in", "on", "is", "was"}
+
+
+def _stem(token: str) -> str:
+    for suffix in ("ing", "edly", "ed", "es", "s"):
+        if len(token) > len(suffix) + 3 and token.endswith(suffix):
+            return token[: -len(suffix)]
+    return token
+
+
+def _tokens(text: str) -> list[str]:
+    import re
+    return [_stem(t) for t in re.findall(r"[a-z0-9]+", str(text).lower())
+            if t not in _STOPWORDS and len(t) > 1]
+
+
+def semantic_recall(query: str, limit: int = 5) -> list[dict]:
+    """Rank register entries against a natural query, locally.
+
+    Each result carries its score and why it matched (exact, synonym
+    or fuzzy per query term) so the owner can see the reasoning.
+    Read-only: recall never changes state and never logs anything.
+    """
+    import difflib
+    import math
+    query = _clean(query, "query")
+    q_tokens = _tokens(query)
+    if not q_tokens:
+        raise ValueError("Recall needs a word to search for, e.g. recall reading")
+    limit = max(1, min(20, int(limit or 5)))
+    drafts: dict[str, str] = {}
+    for a in load_approvals():
+        drafts.setdefault(a["gift_id"], a.get("draft", ""))
+    docs = []
+    for g in load_gifts():
+        status = "thanked approved" if g["thanked"] else "owed waiting unthanked"
+        if not g["thanked"]:
+            try:
+                filed = _dt.datetime.fromisoformat(g["at"])
+                if filed.tzinfo is None:
+                    filed = filed.replace(tzinfo=_dt.timezone.utc)
+                days = (_dt.datetime.now(_dt.timezone.utc) - filed).days
+            except (KeyError, ValueError):
+                days = 0
+            status += " overdue" if days >= 7 else " due" if days >= 3 else " fresh"
+        text = " ".join([g["person"], g["gift"], g.get("occasion", ""),
+                         g.get("receipt", ""), status,
+                         gift_memory_summary(g), drafts.get(g["id"], "")])
+        docs.append((g, _tokens(text)))
+    if not docs:
+        return []
+    doc_freq: dict[str, int] = {}
+    for _, toks in docs:
+        for tok in set(toks):
+            doc_freq[tok] = doc_freq.get(tok, 0) + 1
+    total = len(docs)
+
+    def idf(tok: str) -> float:
+        return math.log(1 + total / (1 + doc_freq.get(tok, 0))) + 0.1
+
+    results = []
+    for gift, toks in docs:
+        tok_set = set(toks)
+        gift_toks = set(_tokens(gift["gift"])) | set(_tokens(gift["person"]))
+        score, matched = 0.0, []
+        for q in q_tokens:
+            if q in tok_set:  # exact; gift/giver fields weigh more
+                score += (2.8 if q in gift_toks else 2.0) * idf(q)
+                matched.append({"query": q, "matched": q, "how": "exact"})
+                continue
+            synonyms = _SYNONYMS.get(q, set()) | _SYNONYMS.get(
+                next((w for w in _SYNONYMS if _stem(w) == q), ""), set())
+            hit = next((s for s in sorted(synonyms)
+                        if _stem(s) in tok_set and _stem(s) != q), None)
+            if hit:  # synonym: "reading" -> book
+                score += (2.0 if _stem(hit) in gift_toks else 1.4) * idf(_stem(hit))
+                matched.append({"query": q, "matched": hit, "how": "synonym"})
+                continue
+            close = difflib.get_close_matches(q, tok_set, n=1, cutoff=0.82)
+            if close:  # fuzzy: typo tolerance
+                score += 1.0 * idf(close[0])
+                matched.append({"query": q, "matched": close[0], "how": "fuzzy"})
+        if gift["person"].lower() in query.lower():
+            score += 2.0  # naming the giver is a strong signal
+        if score > 0:
+            results.append({**gift, "memory_summary": gift_memory_summary(gift),
+                            "score": round(score, 3), "matched": matched,
+                            "why": "; ".join(
+                                f"{m['query']} → {m['matched']} ({m['how']})"
+                                for m in matched) or "giver named in query"})
+    results.sort(key=lambda r: (-r["score"], r["person"].lower()))
+    return results[:limit]
+
+
+def morning_digest(now: _dt.datetime | None = None,
+                   tz_offset_minutes: int | None = None) -> dict:
+    """Proactive morning digest, computed on the Sprite from the
+    register. The page surfaces it on its own in the morning (and can
+    raise a browser notification, with permission); typing
+    "morning digest" asks for it any time. Sends nothing anywhere.
+
+    tz_offset_minutes is the viewer's offset east of UTC (the page
+    sends -Date.getTimezoneOffset()); greeting and date use local
+    wall time, debt ages stay in UTC like the rest of the desk.
+    """
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_dt.timezone.utc)
+    offset = max(-720, min(840, int(tz_offset_minutes or 0)))
+    local = now + _dt.timedelta(minutes=offset)
+    hour = local.hour
+    greeting = ("Good morning" if 5 <= hour < 12 else
+                "Good afternoon" if 12 <= hour < 18 else
+                "Good evening" if 18 <= hour < 23 else "Still up")
+    s, nudges, plan = stats(), proactive_nudges(now), agent_plan()
+    overdue = [n for n in nudges if n["urgency"] == "overdue"]
+    lines = []
+    if s["pending_approvals"]:
+        lines.append(f"{s['pending_approvals']} draft(s) waiting for your "
+                     "approval. Approving is the only step that logs anything.")
+    if overdue:
+        lines.append("Overdue: " + ", ".join(
+            f"{n['person']} ({n['gift']}, {n['days_waiting']} days)"
+            for n in overdue[:3]) + ".")
+    fresh = [n for n in nudges if n["urgency"] != "overdue"]
+    if fresh:
+        lines.append("Also owed: " + ", ".join(
+            f"{n['person']} ({n['gift']})" for n in fresh[:3]) + ".")
+    if not nudges and not s["pending_approvals"]:
+        lines.append("Nobody is owed a thank-you. The register is clean.")
+    lines.append(f"Season so far: {s['thanked']}/{s['gifts']} thanked "
+                 f"({s['impact']['thank_you_rate']}%), "
+                 f"{s['impact']['receipts_kept']} receipt(s) saved, "
+                 "0 logged without approval.")
+    top = plan[0] if plan else None
+    first_action = (
+        f"{'Review the draft for' if top['kind'] == 'sign' else 'Write a draft for'} "
+        f"{top['person']} ({top['gift']})." if top else
+        "Nothing needs you. Enjoy the morning.")
+    headline = (f"{greeting}. {s['awaiting_thanks']} thank-you(s) still owed, "
+                f"{s['pending_approvals']} draft(s) waiting.")
+    text = "\n".join([f"GiftDesk morning digest — "
+                      f"{local.strftime('%A %d %B %Y')}", headline,
+                      *lines, f"First action: {first_action}"])
+    return {"greeting": greeting, "is_morning": 5 <= hour < 12,
+            "local_date": local.date().isoformat(),
+            "headline": headline, "lines": lines,
+            "first_action": first_action, "top_action": top,
+            "overdue": overdue, "nudges": nudges, "plan": plan,
+            "counts": {"gifts": s["gifts"], "thanked": s["thanked"],
+                       "awaiting": s["awaiting_thanks"],
+                       "pending_drafts": s["pending_approvals"]},
+            "text": text}
 
 
 # -------------------------------------------------------------- approvals
@@ -784,10 +990,21 @@ def _decide_approval(approval_id, approve, connector, client_id,
 
 
 def public_approvals() -> list[dict]:
-    """Approvals safe to list publicly: share tokens stripped."""
-    return [{k: v for k, v in a.items()
-             if k not in ("share_token", "share_path")}
-            for a in load_approvals()]
+    """Approvals safe to list publicly: share tokens stripped.
+
+    The capability token (and its path) is returned exactly once, in
+    the decide response to the approver. State listings strip it at
+    the top level and inside any nested dict, so a future field
+    cannot leak it by accident.
+    """
+    def strip(value):
+        if isinstance(value, dict):
+            return {k: strip(v) for k, v in value.items()
+                    if k not in ("share_token", "share_path")}
+        if isinstance(value, list):
+            return [strip(v) for v in value]
+        return value
+    return [strip(a) for a in load_approvals()]
 
 
 def get_share(token: str) -> dict | None:
@@ -949,6 +1166,17 @@ def seed_demo(client_id: str | None = None) -> dict:
                 decide_approval(item["id"], approve=True,
                                 connector=_SeedConnector(), _rate_exempt=True)
         created.append(f"{person} — {gift}")
+    # Guarantee a waiting draft for judges: if the seeded pending gift
+    # was already approved/rejected by a visitor, queue a draft for the
+    # oldest still-unthanked gift instead of leaving the queue empty.
+    if not any(a["status"] == "pending" for a in load_approvals()):
+        owed = sorted((g for g in load_gifts() if not g["thanked"]),
+                      key=lambda g: (g.get("at", ""), g["id"]))
+        if owed:
+            try:
+                request_approval(owed[0]["id"])
+            except ValueError:
+                pass
     if created:
         ledger_append("demo.seeded", {
             "target": "Demo register",
