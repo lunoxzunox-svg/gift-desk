@@ -221,3 +221,6 @@ Retry-After header. The request is not saved or sent.
   create no GitHub issues. Only the owner token (or an explicit
   `GIFTDESK_DEMO_GUARD=0`) allows real logging, still capped at 20
   issues per day.
+
+
+<!-- SonarCloud re-check -->
