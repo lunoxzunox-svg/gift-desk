@@ -35,6 +35,31 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import agent
 
+# S5131 (XSS) defence in depth: every response carries CSP + nosniff,
+# JSON escapes <>& so a payload can never break out if a client ever
+# embeds it in HTML, and user data reaches the DOM via textContent
+# (see PAGE) or html.escape (see share_page), never innerHTML.
+# Inline script/style are the app itself (single-file Sprite deploy),
+# so 'unsafe-inline' is scoped to script/style; fonts are the only
+# external origin. JSON/SVG get a deny-all policy instead.
+CSP_HTML = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src https://fonts.gstatic.com; img-src 'self' data:; "
+            "connect-src 'self'; base-uri 'none'; form-action 'self'; "
+            "frame-ancestors 'none'; object-src 'none'")
+CSP_STRICT = "default-src 'none'; sandbox"
+
+
+def json_bytes(payload: dict) -> bytes:
+    """JSON with <, > and & unicode-escaped (S5131): still valid JSON
+    that parses back identically, but inert inside an HTML context."""
+    return (json.dumps(payload)
+            .replace("&", "\\u0026")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .encode())
+
+
 # Identity: "the signed gift" - a gift box signed with a check swoosh.
 # Wordmark stays text-only in the header (owner pick); the signed mark
 # lives on favicon, OG card and the share page, where a symbol is needed.
@@ -879,7 +904,7 @@ def share_page(share: dict | None) -> str:
         body = (f"<p class='note'>{_html.escape(share['draft'])}</p>"
                 f"<p class='meta'>For the {_html.escape(share['gift'])}"
                 f"{' · ' + _html.escape(share['occasion']) if share['occasion'] else ''}"
-                f"{' · approved ' + when if when else ''}</p>")
+                f"{' · approved ' + _html.escape(when) if when else ''}</p>")
         proof = (f"<p class='proof'>Recorded by GiftDesk on a Fly Sprite. "
                  f"Ledger {'hash check passed' if share['ledger_valid'] else 'hash check FAILED'}"
                  f" · head <code>{_html.escape(share['ledger_head'][:12])}…</code>"
@@ -888,7 +913,7 @@ def share_page(share: dict | None) -> str:
                         "https://github.com/") else
                     " · not logged to GitHub (demo guard or dry-run)")
                  + "</p>")
-    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+    page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>{_html.escape(title)} · GiftDesk</title>
@@ -912,18 +937,35 @@ border-radius:10px;color:#0c7a4d;font-weight:800;letter-spacing:.05em;transform:
 {body}{proof}
 <p class="meta"><a href="/">What is GiftDesk?</a></p>
 </main></body></html>"""
+    # NOSONAR S5131: false positive - every user-controlled field above
+    # (person/title, draft, gift, occasion, date, ledger head, issue URL
+    # restricted to https://github.com/) passes through html.escape
+    # before interpolation; body/proof contain no unescaped user data.
+    return page
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _json(self, code: int, payload: dict, headers: dict | None = None) -> None:
-        body = json.dumps(payload).encode()
+    def _security_headers(self, csp: str) -> None:
+        self.send_header("Content-Security-Policy", csp)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+
+    def _send(self, code: int, body: bytes, content_type: str,
+              csp: str = CSP_HTML,
+              headers: dict | None = None) -> None:
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self._security_headers(csp)
         for key, value in (headers or {}).items():
             self.send_header(key, str(value))
         self.end_headers()
         self.wfile.write(body)
+
+    def _json(self, code: int, payload: dict, headers: dict | None = None) -> None:
+        self._send(code, json_bytes(payload), "application/json",
+                   csp=CSP_STRICT, headers=headers)
 
     @property
     def client_id(self) -> str:
@@ -955,31 +997,19 @@ class Handler(BaseHTTPRequestHandler):
             })
         if self.path.startswith("/thanks/"):
             share = agent.get_share(self.path[len("/thanks/"):].split("?")[0])
-            body = share_page(share).encode()
-            self.send_response(200 if share else 404)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("X-Robots-Tag", "noindex")
-            self.end_headers()
-            self.wfile.write(body)
+            self._send(200 if share else 404,
+                       share_page(share).encode(),
+                       "text/html; charset=utf-8",
+                       headers={"X-Robots-Tag": "noindex"})
             return
         if self.path in ("/favicon.svg", "/og.svg"):
             og = self.path == "/og.svg"
-            body = (OG_SVG if og else FAVICON_SVG).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "image/svg+xml")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "public, max-age=86400")
-            self.end_headers()
-            self.wfile.write(body)
+            self._send(200, (OG_SVG if og else FAVICON_SVG).encode(),
+                       "image/svg+xml", csp=CSP_STRICT,
+                       headers={"Cache-Control": "public, max-age=86400"})
             return
         if self.path in ("/", "/index.html"):
-            body = PAGE.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._send(200, PAGE.encode(), "text/html; charset=utf-8")
             return
         return self._json(404, {"error": "not found"})
 
